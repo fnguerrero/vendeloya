@@ -35,6 +35,25 @@
       reloj?.unref?.();
     }
 
+    /* ---- precio y stock a VARIOS talles: se confirma (cada talle puede tener su propio valor y esto los iguala) ---- */
+    let pendiente = null;   // { clave, t }: el cambio que ya se pidió una vez y espera el segundo toque
+    function pedirCambio(nombre, datos = {}) {
+      const ids = idsDelPanel();
+      if (ids.length > 1 && (nombre === 'precio' || nombre === 'stock')) {
+        // La clave incluye el valor y los talles: si se cambia cualquiera de los dos, hay que confirmar de nuevo.
+        const clave = `${nombre}|${ids.join(',')}|${JSON.stringify(datos)}`;
+        if (pendiente && pendiente.clave === clave && ahora() - pendiente.t < MS_CONFIRMAR) {
+          pendiente = null;
+          return accion(nombre, datos);
+        }
+        pendiente = { clave, t: ahora() };
+        toast(`Esto deja ${nombre === 'precio' ? 'el precio' : 'el stock'} de los ${ids.length} talles en el mismo valor, y pisa el que tenga cada uno. Tocá otra vez para confirmar.`);
+        return Promise.resolve();
+      }
+      pendiente = null;
+      return accion(nombre, datos);
+    }
+
     /* ---- qué ítems hay y a cuáles va un cambio ---- */
 
     /** Los ítems de la publicación abierta: los del registro completo o, si no cargó, los del seguimiento ([] con una sola). */
@@ -100,6 +119,7 @@
       pub.items = [];
       // Siempre se arranca en "Todos los talles": una elección vieja ("Solo 41") no puede seguir rigiendo con la caja oculta.
       $('pub-alcance').value = 'todos';
+      pendiente = null;
       desarmarVendida();
       pintarTalles();
       pintar();
@@ -188,7 +208,7 @@
       toast('Esperá a que termine el cambio.');
     }
 
-    return { abrir, cargarFicha, accion, itemsDelPanel, idsDelPanel, pintarTalles, pintar, tocarVendida, desarmarVendida, alCancelar, alCambiarAlcance: desarmarVendida };
+    return { abrir, cargarFicha, accion, pedirCambio, itemsDelPanel, idsDelPanel, pintarTalles, pintar, tocarVendida, desarmarVendida, alCancelar, alCambiarAlcance: desarmarVendida };
   }
 
   const api = { crearPanelPublicacion };

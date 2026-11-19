@@ -2333,6 +2333,97 @@ await testA('panel: una sola publicación (sin talles) conserva el comportamient
   assert.equal(s.pub.ocupado, false);
 });
 
+await testA('panel: precio y stock a VARIOS talles piden confirmar con un segundo toque (el valor y los talles tienen que ser los mismos)', async () => {
+  for (const [accion, datos, texto] of [['precio', { precio: 4500 }, 'el precio'], ['stock', { stock: 7 }, 'el stock']]) {
+    const m = montarPanel({ fichas: { A: fichaA() } });
+    await abrirCon(m, regA, segA());
+    await m.panel.pedirCambio(accion, datos);
+    assert.equal(m.puts().length, 0, `${accion}: el primer toque no manda nada`);
+    assert.equal(m.toasts.at(-1), `Esto deja ${texto} de los 3 talles en el mismo valor, y pisa el que tenga cada uno. Tocá otra vez para confirmar.`);
+    m.reloj.t += 2000;
+    await m.panel.pedirCambio(accion, datos);
+    assert.deepEqual(m.ids(), ['MLA1', 'MLA2', 'MLA3'], `${accion}: el segundo toque cambia los 3`);
+    assert.match(m.toasts.at(-1), /en los 3 talles\.$/);
+    // ya se usó: otro toque vuelve a pedir
+    m.llamadas.length = 0;
+    m.reloj.t += 100;
+    await m.panel.pedirCambio(accion, datos);
+    assert.equal(m.puts().length, 0, `${accion}: la confirmación se gasta`);
+  }
+});
+
+await testA('panel: la confirmación de precio/stock se pierde si cambia el valor, el talle elegido, el tiempo (6 s) o la publicación abierta', async () => {
+  const m = montarPanel({ fichas: { A: fichaA(), B: fichaB() } });
+  await abrirCon(m, regA, segA());
+  const aviso = () => m.toasts.at(-1).startsWith('Esto deja');
+  // otro valor
+  await m.panel.pedirCambio('precio', { precio: 100 });
+  await m.panel.pedirCambio('precio', { precio: 200 });
+  assert.equal(m.puts().length, 0, 'otro precio: vuelve a pedir');
+  assert.ok(aviso());
+  // otro talle elegido
+  m.$('pub-alcance').value = 'todos';
+  await m.panel.pedirCambio('stock', { stock: 3 });
+  m.$('pub-alcance').value = 'MLA1';
+  await m.panel.pedirCambio('stock', { stock: 3 });   // ahora es 1 talle: no hace falta confirmar, va directo
+  assert.deepEqual(m.ids(), ['MLA1'], 'con un solo talle elegido no se pide confirmar');
+  m.llamadas.length = 0;
+  // otra acción distinta con el mismo valor
+  m.$('pub-alcance').value = 'todos';
+  await m.panel.pedirCambio('precio', { precio: 50 });
+  await m.panel.pedirCambio('stock', { stock: 50 });
+  assert.equal(m.puts().length, 0, 'precio y stock no se confirman uno con el otro');
+  // pasó el plazo
+  m.reloj.t += 6000;
+  await m.panel.pedirCambio('stock', { stock: 50 });
+  assert.equal(m.puts().length, 0, 'a los 6 s ya no vale');
+  m.reloj.t += 5999;
+  await m.panel.pedirCambio('stock', { stock: 50 });
+  assert.deepEqual(m.ids(), ['MLA1', 'MLA2', 'MLA3'], 'dentro del plazo, sí');
+  // cambian los talles entre un toque y el otro (la ficha se recarga con menos): también hay que confirmar de nuevo
+  m.llamadas.length = 0;
+  m.reloj.t += 10000;
+  await m.panel.pedirCambio('precio', { precio: 77 });
+  m.pub.items = m.pub.items.filter(i => i.id !== 'MLA3');
+  m.panel.pintarTalles();
+  await m.panel.pedirCambio('precio', { precio: 77 });
+  assert.equal(m.puts().length, 0, 'con otros talles no vale la confirmación anterior');
+  await m.panel.pedirCambio('precio', { precio: 77 });
+  assert.deepEqual(m.ids(), ['MLA1', 'MLA2'], 'confirmado de nuevo, va a los 2 que quedan');
+  // otra acción en el medio (pausar) también anula la confirmación pendiente
+  m.llamadas.length = 0;
+  await m.panel.pedirCambio('stock', { stock: 8 });
+  await m.panel.pedirCambio('pausar');
+  m.llamadas.length = 0;
+  await m.panel.pedirCambio('stock', { stock: 8 });
+  assert.equal(m.puts().length, 0, 'después de otra acción hay que volver a confirmar');
+  // se reabre la publicación entre un toque y el otro (panel nuevo: mismos talles y mismo valor, solo cambia que se reabrió)
+  const n = montarPanel({ fichas: { A: fichaA() } });
+  await abrirCon(n, regA, segA());
+  await n.panel.pedirCambio('precio', { precio: 10 });
+  await n.panel.abrir(regA);
+  await tick();
+  await n.panel.pedirCambio('precio', { precio: 10 });
+  assert.equal(n.puts().length, 0, 'reabrir la publicación anula la confirmación pendiente');
+  await n.panel.pedirCambio('precio', { precio: 10 });
+  assert.deepEqual(n.ids(), ['MLA1', 'MLA2', 'MLA3'], 'y confirmando otra vez, va');
+});
+
+await testA('panel: lo que no pisa valores de cada talle (descripción, pausar, reactivar, vendida) y una sola publicación NO piden este segundo toque', async () => {
+  const m = montarPanel({ fichas: { A: fichaA() } });
+  await abrirCon(m, regA, segA());
+  for (const [accion, datos] of [['descripcion', { descripcion: 'x' }], ['pausar', {}], ['reactivar', {}]]) {
+    m.llamadas.length = 0;
+    await m.panel.pedirCambio(accion, datos);
+    assert.deepEqual(m.ids(), ['MLA1', 'MLA2', 'MLA3'], `${accion}: va directo`);
+  }
+  const u = montarPanel({ fichas: { B: fichaB() } });
+  await abrirCon(u, regB, { mlId: 'MLB1', estado: 'activa', precio: 777, disponibles: 2 });
+  await u.panel.pedirCambio('precio', { precio: 900 });
+  assert.deepEqual(u.ids(), ['MLB1'], 'una sola publicación: directo, sin confirmar');
+  assert.equal(u.toasts.at(-1), 'Precio cambiado.');
+});
+
 test('gtinValidoApp acepta solo 8, 12, 13 y 14 dígitos aunque el control sea válido en otros largos', () => {
   const control = c => { const s = [...c].reverse().reduce((a, n, i) => a + Number(n) * (i % 2 === 0 ? 3 : 1), 0); return (10 - (s % 10)) % 10; };
   const cuerpoDe = largo => '7790895000997123'.slice(0, largo - 1);
@@ -2353,6 +2444,9 @@ test('el panel está cableado en app.js, index.html y sw.js (panel.js se carga a
   assert.match(fuenteApp, /\$\('pub-vendida'\)\.addEventListener\('click', panel\.tocarVendida\)/);
   assert.match(fuenteApp, /\$\('pub-alcance'\)\.addEventListener\('change', panel\.alCambiarAlcance\)/);
   assert.match(fuenteApp, /\$\('pub'\)\.addEventListener\('cancel', panel\.alCancelar\)/);
+  assert.match(fuenteApp, /panel\.pedirCambio\('precio', \{ precio: v \}\);/, 'el botón de precio pide confirmar con varios talles');
+  assert.match(fuenteApp, /panel\.pedirCambio\('stock', \{ stock: v \}\);/, 'y el de stock también');
+  assert.doesNotMatch(fuenteApp, /accionPublicacion\('(precio|stock)'/, 'ya no se llama directo');
   assert.match(fuenteApp, /const abrirPublicacion = panel\.abrir;/);
   assert.match(fuenteApp, /const accionPublicacion = panel\.accion;/);
   assert.doesNotMatch(html, /valen para el primer talle/);

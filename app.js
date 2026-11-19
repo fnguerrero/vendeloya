@@ -2333,13 +2333,13 @@ $('pub-precio').addEventListener('input', e => { e.target.value = miles(String(e
 $('pub-precio-guardar').addEventListener('click', () => {
   const v = Number(String($('pub-precio').value).replace(/\D/g, ''));
   if (!v) { $('pub-precio').focus(); return; }
-  accionPublicacion('precio', { precio: v });
+  panel.pedirCambio('precio', { precio: v });   // con varios talles pide confirmar
 });
 $('pub-stock').addEventListener('input', e => { e.target.value = String(e.target.value).replace(/\D/g, '').slice(0, 6); });
 $('pub-stock-guardar').addEventListener('click', () => {
   const v = Number($('pub-stock').value);
   if (!Number.isInteger(v) || v < 1) { toast('El stock tiene que ser 1 o más. Para dejar de vender, pausá o cerrá la publicación.'); $('pub-stock').focus(); return; }
-  accionPublicacion('stock', { stock: v });
+  panel.pedirCambio('stock', { stock: v });
 });
 $('pub-descripcion-guardar').addEventListener('click', () => {
   if ($('pub-descripcion').value.trim().length < 2) { toast('Escribí la descripción.'); $('pub-descripcion').focus(); return; }

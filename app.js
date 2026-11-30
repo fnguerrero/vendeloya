@@ -291,6 +291,7 @@ function abrirConfig() {
   $('cierre').value = cierre();
   $('cierre-auto').checked = cierreAuto();
   $('config').showModal();
+  avisosPush.alAbrirAjustes();
 }
 $('abrir-config').addEventListener('click', abrirConfig);
 $('cuenta').addEventListener('click', abrirConfig);
@@ -323,6 +324,7 @@ $('desconectar-ml').addEventListener('click', async () => {
 });
 
 $('cerrar-sesion').addEventListener('click', () => {
+  avisosPush.alCerrarSesion();   // este dispositivo deja de recibir avisos
   local('vendeloya.clave', null);
   local('vendeloya.actual', null);
   toast('Sesión cerrada en este dispositivo.');
@@ -2784,6 +2786,27 @@ $('confirmar-si').addEventListener('click', async () => {
   }
 });
 
+/* ---------- aviso de preguntas nuevas (la lógica está en avisos.js) ---------- */
+
+const avisosPush = AvisosVY.crearAvisos({
+  $, api: (...a) => api(...a), demo: DEMO, hayClave: () => !!clave(), navegador: navigator, ventana: window
+});
+$('avisos-activar').addEventListener('click', avisosPush.activar);
+$('avisos-desactivar').addEventListener('click', avisosPush.desactivar);
+$('avisos-probar').addEventListener('click', avisosPush.probar);
+
+/* A dónde lleva tocar un aviso: el panel de esa publicación, que muestra sus preguntas. */
+const abrirDesdeAviso = AvisosVY.crearApertura({
+  $, pub, toast, abrirPublicacion, cargarPreguntasDe, registros: () => historialVista.registros
+});
+if ('serviceWorker' in navigator && !DEMO) {
+  navigator.serviceWorker.addEventListener('message', async e => {
+    if (e.data?.tipo !== 'abrir-preguntas') return;
+    await cargarHistorial({ forzar: true });
+    abrirDesdeAviso(e.data.registroId);
+  });
+}
+
 /* ---------- modo demo ---------- */
 
 /* Los registros del demo viven en sessionStorage: sobreviven a una recarga
@@ -3047,7 +3070,14 @@ if (DEMO) {
 }
 dibujarFotos();
 refrescarCuenta();
-cargarHistorial();
+const historialInicial = cargarHistorial();
+// Abierta desde un aviso (?preguntas=<registro>): se va a las preguntas una vez y se limpia la dirección.
+const desdeAviso = AvisosVY.destinoDeAviso(location.search);
+if (desdeAviso) {
+  history.replaceState(null, '', location.pathname + desdeAviso.resto);
+  historialInicial.then(() => abrirDesdeAviso(desdeAviso.registroId));
+}
+avisosPush.sincronizar();
 cargarColaGuardada();
 // Si había algo abierto (se recargó la página o se cerró la app), se retoma.
 if (local('vendeloya.actual') && (clave() || DEMO)) abrirRegistro(local('vendeloya.actual'), { silencioso: true });

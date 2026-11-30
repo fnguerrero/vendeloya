@@ -3803,4 +3803,568 @@ test('ventas está cableado: index.html, app.js y sw.js', () => {
   assert.equal(fuenteApp.match(/ventasML\.enviar/g).length, 1);
 });
 
+/* ---------- aviso de preguntas nuevas: Web Push, cron y pantalla ---------- */
+
+const nodeCrypto = await import('node:crypto');
+const vm = await import('node:vm');
+const WP = await import('./webpush.js');
+const AV = await import('./avisos.js');
+const AvisosVY = createRequire(import.meta.url)('../avisos.js');
+
+const b64 = x => Buffer.from(x).toString('base64url');
+const deB64 = t => Buffer.from(t, 'base64url');
+
+/** Un navegador suscripto, con SU clave privada para poder abrir lo que le mandan. */
+function suscriptor(n = 1, host = 'fcm.googleapis.com') {
+  const ecdh = nodeCrypto.createECDH('prime256v1');
+  ecdh.generateKeys();
+  const auth = nodeCrypto.randomBytes(16);
+  const endpoint = `https://${host}/fcm/send/disp-${n}`;
+  return { ecdh, auth, endpoint, cuerpo: { endpoint, expirationTime: null, keys: { p256dh: b64(ecdh.getPublicKey()), auth: b64(auth) } } };
+}
+
+/** El lado del navegador del RFC 8291, escrito aparte con node:crypto (no comparte código con webpush.js). */
+function descifrar(cuerpo, s) {
+  const b = Buffer.from(cuerpo);
+  const sal = b.subarray(0, 16), largo = b[20], clave = b.subarray(21, 21 + largo), resto = b.subarray(21 + largo);
+  assert.equal(b.readUInt32BE(16), 4096);
+  const hk = (material, salt, info, n) => Buffer.from(nodeCrypto.hkdfSync('sha256', material, salt, info, n));
+  const ikm = hk(s.ecdh.computeSecret(clave), s.auth, Buffer.concat([Buffer.from('WebPush: info\0'), s.ecdh.getPublicKey(), clave]), 32);
+  const d = nodeCrypto.createDecipheriv('aes-128-gcm', hk(ikm, sal, 'Content-Encoding: aes128gcm\0', 16), hk(ikm, sal, 'Content-Encoding: nonce\0', 12));
+  d.setAuthTag(resto.subarray(-16));
+  const claro = Buffer.concat([d.update(resto.subarray(0, -16)), d.final()]);
+  assert.equal(claro.at(-1), 2, 'cierre del último registro');
+  return claro.subarray(0, -1).toString('utf8');
+}
+
+await testA('Web Push: cifra byte por byte como el vector del RFC 8291 (apéndice A)', async () => {
+  const efimeraPublica = deB64('BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8');
+  const privada = await crypto.subtle.importKey('jwk', { kty: 'EC', crv: 'P-256', d: 'yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw',
+    x: b64(efimeraPublica.subarray(1, 33)), y: b64(efimeraPublica.subarray(33)) }, { name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
+  const r = await WP.cifrar({ p256dh: 'BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4', auth: 'BTBZMqHH6r4Tts7J_aSIgg' },
+    'When I grow up, I want to be a watermelon', { sal: new Uint8Array(deB64('DGv6ra1nlYgDCS1FRnbzlw')), privada, publica: new Uint8Array(efimeraPublica) });
+  assert.equal(b64(r), 'DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A_yl95bQpu6cVPTpK4Mqgkf1CXztLVBSt2Ks3oZwbuwXPXLWyouBWLVWGNWQexSgSxsj_Qulcy4a-fN');
+});
+
+await testA('Web Push: el suscriptor abre el mensaje con su clave; sal y clave efímera nuevas cada vez; tope de largo', async () => {
+  const s = suscriptor();
+  const mensaje = 'Pregunta nueva: ¿Está disponible? 😀 año';
+  const [a, b] = [await WP.cifrar(s.cuerpo.keys, mensaje), await WP.cifrar(s.cuerpo.keys, mensaje)];
+  assert.equal(descifrar(a, s), mensaje);
+  assert.equal(descifrar(b, s), mensaje);
+  assert.notDeepEqual(a.subarray(0, 16), b.subarray(0, 16));
+  assert.notDeepEqual(a.subarray(21, 86), b.subarray(21, 86));
+  assert.throws(() => descifrar(a, suscriptor()), 'otro suscriptor no lo puede abrir');
+  assert.equal((await WP.cifrar(s.cuerpo.keys, 'a'.repeat(3993))).length, 4096);
+  await assert.rejects(WP.cifrar(s.cuerpo.keys, 'a'.repeat(3994)), /demasiado largo/);
+});
+
+await testA('VAPID: JWT ES256 firmado con el par propio, para el origen del servicio y que vence antes de 24 h', async () => {
+  const vapid = await WP.generarVapid();
+  const ahora = Date.now();
+  const cab = await WP.cabeceraVapid('https://web.push.apple.com/abc/def?x=1', vapid, ahora);
+  const m = /^vapid t=([\w-]+)\.([\w-]+)\.([\w-]+), k=([\w-]+)$/.exec(cab);
+  assert.ok(m, cab);
+  assert.equal(m[4], vapid.publica);
+  assert.deepEqual(JSON.parse(deB64(m[1])), { typ: 'JWT', alg: 'ES256' });
+  const c = JSON.parse(deB64(m[2]));
+  assert.equal(c.aud, 'https://web.push.apple.com');
+  assert.ok(c.exp > ahora / 1000 && c.exp - ahora / 1000 <= 24 * 3600);
+  assert.match(c.sub, /^(https:|mailto:)/);
+  const punto = deB64(vapid.publica);
+  const clave = nodeCrypto.createPublicKey({ format: 'jwk', key: { kty: 'EC', crv: 'P-256', x: b64(punto.subarray(1, 33)), y: b64(punto.subarray(33)) } });
+  assert.ok(nodeCrypto.verify('sha256', Buffer.from(`${m[1]}.${m[2]}`), { key: clave, dsaEncoding: 'ieee-p1363' }, deB64(m[3])));
+});
+
+test('avisos: solo direcciones https de servicios de push conocidos', () => {
+  for (const ok of ['https://fcm.googleapis.com/fcm/send/abc:def', 'https://android.googleapis.com/gcm/send/x', 'https://updates.push.services.mozilla.com/wpush/v2/abc',
+    'https://web.push.apple.com/QabC', 'https://wns2-by3p.notify.windows.com/w/?token=abc', 'https://fcm.googleapis.com:443/fcm/send/x']) assert.equal(WP.endpointValido(ok), true, ok);
+  for (const mal of ['http://fcm.googleapis.com/x', 'https://evil.com/fcm.googleapis.com', 'https://fcm.googleapis.com.evil.com/x', 'https://evilpush.apple.com/x',
+    'https://push.apple.com/x', 'https://.push.apple.com/x', 'https://googleapis.com/x', 'https://storage.googleapis.com/x', 'https://notify.windows.com.evil.com/x',
+    'https://u:c@fcm.googleapis.com/x', 'https://fcm.googleapis.com@evil.com/x', 'https://evil.com\\@fcm.googleapis.com/x', 'https://fcm.googleapis.com:8443/x', 'https://127.0.0.1/x', 'https://localhost/x',
+    'https://169.254.169.254/latest', 'https://api.mercadolibre.com/answers', 'ftp://fcm.googleapis.com/x', '//fcm.googleapis.com/x', 'no es una url', '', null, 5,
+    `https://fcm.googleapis.com/${'a'.repeat(1000)}`]) assert.equal(WP.endpointValido(mal), false, String(mal).slice(0, 60));
+});
+
+const HORA = 3600e3;
+
+/**
+ * El Worker real (rutas y cron) contra un MercadoLibre y un servicio de push de mentira. `push(url)` devuelve el
+ * estado que contesta el servicio; `ml(ruta)` puede devolver { status, cuerpo } para reemplazar lo de siempre.
+ */
+async function conAvisos({ preguntas = [], push = () => 201, ml = () => null, vence = Date.now() + 5 * HORA, sinToken = false } = {}, fn) {
+  const { default: worker } = await import('./worker.js');
+  const kv = fakeKV();
+  const borradas = [];
+  const borrarKV = kv.delete.bind(kv);
+  kv.delete = async k => { borradas.push(k); return borrarKV(k); };
+  const mundo = { preguntas, push, ml, pedidos: [], enviados: [], registrado: [], refrescos: 0 };
+  const original = globalThis.fetch, logOriginal = console.log;
+  globalThis.fetch = async (url, init = {}) => {
+    const u = new URL(String(url));
+    const dar = (status, c) => new Response(JSON.stringify(c), { status, headers: { 'content-type': 'application/json' } });
+    if (u.hostname !== 'api.mercadolibre.com') {
+      mundo.pedidos.push(`PUSH ${u.href}`);
+      mundo.enviados.push({ url: u.href, init });
+      const status = await mundo.push(u.href);
+      if (status === 'red') throw new TypeError('fetch failed');
+      return new Response(null, { status });
+    }
+    const ruta = u.pathname + u.search;
+    mundo.pedidos.push(`${init.method || 'GET'} ${ruta}`);
+    const otro = mundo.ml(ruta);
+    if (otro) return dar(otro.status, otro.cuerpo);
+    if (u.pathname === '/oauth/token') {
+      mundo.refrescos++;
+      await new Promise(r => setTimeout(r, 5));
+      return dar(200, { access_token: `nuevo${mundo.refrescos}`, refresh_token: `r${mundo.refrescos + 1}`, user_id: 1, expires_in: 21600 });
+    }
+    if (u.pathname === '/my/received_questions/search') return dar(200, { questions: mundo.preguntas });
+    if (u.pathname === '/users/me') return dar(200, { id: 1, nickname: 'prueba', tags: [] });
+    if (u.pathname === '/items') return dar(200, u.searchParams.get('ids').split(',').map(id => ({ code: 200, body: { id, title: `Título en ML de ${id}` } })));
+    return dar(404, { message: `ruta no simulada: ${ruta}` });
+  };
+  console.log = (...a) => mundo.registrado.push(a.join(' '));
+  try {
+    if (!sinToken) await kv.put('ml:tokens', JSON.stringify({ access_token: 'viejo', refresh_token: 'r1', user_id: 1, vence }));
+    kv.escrituras.length = 0;
+    const env = { KV: kv, APP_SECRET: 'secreto', ML_CLIENT_ID: 'id', ML_CLIENT_SECRET: 'sec' };
+    const llamar = async (ruta, cuerpo, metodo, clave = 'secreto') => {
+      const r = await worker.fetch(new Request(`https://w.test${ruta}`, { method: metodo || (cuerpo ? 'POST' : 'GET'), body: cuerpo ? JSON.stringify(cuerpo) : undefined,
+        headers: { origin: 'http://localhost:5610', 'x-clave': clave, 'content-type': 'application/json' } }), env);
+      const texto = await r.text();
+      return { status: r.status, texto, ...JSON.parse(texto) };
+    };
+    const anotar = async (...subs) => {
+      await llamar('/api/avisos/clave');
+      for (const s of subs) assert.equal((await llamar('/api/avisos/suscribir', s.cuerpo)).status, 200);
+    };
+    const vuelta = async () => {
+      mundo.pedidos.length = 0; mundo.enviados.length = 0; kv.escrituras.length = 0; borradas.length = 0;
+      await worker.scheduled({ cron: '*/10 * * * *' }, env);
+      return { pedidos: [...mundo.pedidos], enviados: [...mundo.enviados], escrituras: kv.escrituras.map(e => e.k), borradas: [...borradas] };
+    };
+    await fn({ mundo, kv, env, llamar, anotar, vuelta, worker });
+  } finally {
+    globalThis.fetch = original;
+    console.log = logOriginal;
+  }
+}
+const preguntaML = (n, extra = {}) => ({ id: 9000 + n, item_id: `MLA${100000000 + n}`, text: `Hola, pregunta número ${n}`, status: 'UNANSWERED',
+  date_created: `2026-11-${String(10 + n).padStart(2, '0')}T10:00:00.000-03:00`, from: { id: 55512345, nickname: 'PREGUNTON', answered_questions: 7 }, ...extra });
+
+await testA('avisos (rutas): piden la clave; la pública se genera una sola vez y la privada no sale por ninguna ruta ni log', async () => {
+  const s = suscriptor();
+  await conAvisos({ preguntas: [preguntaML(1)], push: () => 500 }, async ({ llamar, kv, mundo, vuelta }) => {
+    for (const [ruta, cuerpo] of [['/api/avisos/clave'], ['/api/avisos/suscribir', s.cuerpo], ['/api/avisos/desuscribir', { endpoint: s.endpoint }], ['/api/avisos/prueba', { endpoint: s.endpoint }]]) {
+      assert.equal((await llamar(ruta, cuerpo, undefined, 'otra')).status, 401, ruta);
+    }
+    assert.equal(kv.escrituras.length, 0);
+    const [a, b] = await Promise.all([llamar('/api/avisos/clave'), llamar('/api/avisos/clave')]);
+    const c = await llamar('/api/avisos/clave');
+    assert.deepEqual([a.clave, b.clave], [c.clave, c.clave]);
+    assert.equal(kv.escrituras.filter(e => e.k === 'push:vapid').length, 1);
+    assert.equal(deB64(c.clave).length, 65);
+    const privada = JSON.parse(kv.datos.get('push:vapid')).privada.d;
+    assert.ok(privada.length > 40);
+    const respuestas = [a, b, c, await llamar('/api/avisos/suscribir', s.cuerpo), await llamar('/api/avisos/prueba', { endpoint: s.endpoint }),
+      await llamar('/api/registros/push:vapid'), await llamar('/api/registros'), await llamar('/api/estado'), await llamar('/api/preguntas')];
+    await vuelta();
+    respuestas.push(await llamar('/api/avisos/desuscribir', { endpoint: s.endpoint }));
+    assert.equal(respuestas[5].status, 400, 'el KV no se lee por /api/registros');
+    assert.deepEqual(Object.keys(JSON.parse(c.texto)), ['clave']);
+    assert.ok(!respuestas.some(r => r.texto.includes(privada)), 'respuestas');
+    assert.ok(mundo.registrado.length > 0);
+    assert.ok(!mundo.registrado.join('\n').includes(privada), 'log');
+    assert.ok(!mundo.registrado.join('\n').includes('disp-1'), 'la dirección del dispositivo tampoco va al log');
+    assert.ok(!JSON.stringify(mundo.pedidos).includes(privada));
+  });
+});
+
+await testA('avisos (rutas): suscribir valida dirección y claves, no reescribe lo igual, tope de 5; desuscribir solo escribe si estaba', async () => {
+  await conAvisos({}, async ({ llamar, kv, mundo }) => {
+    const s = suscriptor();
+    const { keys } = s.cuerpo;
+    for (const malo of [{ ...s.cuerpo, endpoint: 'https://evil.com/x' }, { ...s.cuerpo, endpoint: 'http://fcm.googleapis.com/x' }, { keys },
+      { ...s.cuerpo, keys: undefined }, { ...s.cuerpo, keys: { ...keys, auth: b64(Buffer.alloc(8)) } }, { ...s.cuerpo, keys: { ...keys, p256dh: b64(Buffer.alloc(65, 4)) } },
+      { ...s.cuerpo, keys: { ...keys, p256dh: 'no es base64 !' } }]) {
+      assert.equal((await llamar('/api/avisos/suscribir', malo)).status, 400, JSON.stringify(malo).slice(0, 80));
+    }
+    assert.deepEqual([kv.escrituras.length, mundo.pedidos.length], [0, 0]);
+    assert.equal((await llamar('/api/avisos/suscribir', s.cuerpo)).dispositivos, 1);
+    assert.equal((await llamar('/api/avisos/suscribir', s.cuerpo)).dispositivos, 1);
+    assert.equal(kv.escrituras.length, 1);
+    assert.deepEqual(JSON.parse(kv.datos.get('push:subs')), [{ endpoint: s.endpoint, ...keys }]);
+    for (let n = 2; n <= 7; n++) await llamar('/api/avisos/suscribir', suscriptor(n).cuerpo);
+    assert.deepEqual(JSON.parse(kv.datos.get('push:subs')).map(x => x.endpoint.slice(-1)), ['3', '4', '5', '6', '7']);
+    kv.escrituras.length = 0;
+    assert.equal((await llamar('/api/avisos/desuscribir', { endpoint: s.endpoint })).dispositivos, 5);
+    assert.equal(kv.escrituras.length, 0);
+    assert.equal((await llamar('/api/avisos/desuscribir', { endpoint: suscriptor(3).endpoint })).dispositivos, 4);
+    assert.equal(kv.escrituras.length, 1);
+    assert.equal((await llamar('/api/avisos/desuscribir', {})).status, 400);
+  });
+});
+
+await testA('cron: sin dispositivos anotados no llama a MercadoLibre ni escribe, aunque el token esté vencido', async () => {
+  const s = suscriptor();
+  await conAvisos({ preguntas: [preguntaML(1)], vence: Date.now() - 24 * HORA }, async ({ vuelta, llamar }) => {
+    let r = await vuelta();
+    assert.deepEqual([r.pedidos, r.escrituras, r.borradas], [[], [], []]);
+    await llamar('/api/avisos/clave');
+    await llamar('/api/avisos/suscribir', s.cuerpo);
+    await llamar('/api/avisos/desuscribir', { endpoint: s.endpoint });
+    r = await vuelta();
+    assert.deepEqual([r.pedidos, r.escrituras], [[], []]);
+  });
+  await conAvisos({ sinToken: true }, async ({ anotar, vuelta }) => {
+    await anotar(s);
+    assert.deepEqual((await vuelta()).pedidos, [], 'sin cuenta conectada tampoco');
+  });
+});
+
+await testA('cron: avisa una sola vez por pregunta, con título y comienzo, sin datos de quien pregunta; en el KV solo ids', async () => {
+  const a = suscriptor(1), b = suscriptor(2, 'web.push.apple.com');
+  const larga = preguntaML(1, { text: `¿Sigue   disponible?\n${'Quisiera saber si hacen envíos. '.repeat(10)}` });
+  await conAvisos({ preguntas: [larga] }, async ({ mundo, kv, llamar, anotar, vuelta }) => {
+    await anotar(a, b);
+    await guardarReg(llamar, 'registro-taladro', { id: 'MLA100000001' });
+    await kv.put('seguimiento', '{"registros":{}}');
+    let r = await vuelta();
+    assert.deepEqual(r.enviados.map(e => e.url), [a.endpoint, b.endpoint]);
+    const { init } = r.enviados[0];
+    assert.equal(init.method, 'POST');
+    assert.equal(init.redirect, 'manual', 'una redirección no lleva el pedido a otro lado');
+    assert.deepEqual([init.headers['content-encoding'], init.headers.ttl], ['aes128gcm', '86400']);
+    assert.match(init.headers.authorization, /^vapid t=.+, k=/);
+    const claro = descifrar(init.body, a);
+    const aviso = JSON.parse(claro);
+    const titulo = JSON.parse(kv.datos.get('regs'))[0].titulo;
+    assert.deepEqual(Object.keys(aviso).sort(), ['registroId', 'tag', 'texto', 'titulo']);
+    assert.deepEqual([aviso.titulo, aviso.registroId, aviso.tag], [titulo, 'registro-taladro', 'pregunta-9001']);
+    assert.match(aviso.texto, /^Pregunta nueva: ¿Sigue disponible\? Quisiera saber.*…$/);
+    assert.ok(aviso.texto.length <= 140);
+    for (const dato of ['PREGUNTON', '55512345']) assert.ok(!claro.includes(dato) && !todoElKV(kv).includes(dato) && !mundo.registrado.join().includes(dato), dato);
+    assert.deepEqual(JSON.parse(kv.datos.get('push:avisadas')), ['9001']);
+    assert.ok(!todoElKV(kv).includes('Sigue'), 'el texto de la pregunta no se guarda');
+    assert.deepEqual([r.escrituras, r.borradas], [['push:avisadas'], ['seguimiento']]);
+    // la misma pregunta, todavía sin responder: ni aviso ni escritura
+    r = await vuelta();
+    assert.deepEqual([r.enviados.length, r.escrituras, r.borradas], [0, [], []]);
+    assert.deepEqual(r.pedidos, ['GET /my/received_questions/search?status=UNANSWERED&limit=50&api_version=4']);
+    // entra otra (de algo que no está en el historial: el título sale de MercadoLibre)
+    mundo.preguntas = [larga, preguntaML(2)];
+    r = await vuelta();
+    assert.equal(r.enviados.length, 2);
+    const otro = JSON.parse(descifrar(r.enviados[1].init.body, b));
+    assert.deepEqual([otro.titulo, otro.registroId, otro.texto], ['Título en ML de MLA100000002', '', 'Pregunta nueva: Hola, pregunta número 2']);
+    assert.deepEqual(JSON.parse(kv.datos.get('push:avisadas')), ['9001', '9002']);
+    // se responde y vuelve a aparecer (listado atrasado de ML): no se repite
+    mundo.preguntas = [];
+    assert.deepEqual((await vuelta()).escrituras, []);
+    mundo.preguntas = [larga];
+    assert.equal((await vuelta()).enviados.length, 0);
+  });
+});
+
+await testA('cron: 404 y 410 borran el dispositivo; si no llegó a ninguno se reintenta en la próxima vuelta', async () => {
+  const [a, b, c] = [suscriptor(1), suscriptor(2), suscriptor(3)];
+  await conAvisos({ preguntas: [preguntaML(1), preguntaML(2)] }, async ({ mundo, kv, anotar, vuelta }) => {
+    await anotar(a, b, c);
+    mundo.push = url => (url === a.endpoint ? 404 : url === b.endpoint ? 410 : 503);
+    let r = await vuelta();
+    assert.equal(r.enviados.length, 4, 'a las dadas de baja no se les manda la segunda');
+    assert.deepEqual(JSON.parse(kv.datos.get('push:subs')).map(s => s.endpoint), [c.endpoint]);
+    assert.equal(kv.datos.get('push:avisadas'), undefined);
+    assert.deepEqual(r.escrituras, ['push:subs']);
+    for (const falla of [429, 400, 403, 302, 'red']) {
+      mundo.push = () => falla;
+      r = await vuelta();
+      assert.deepEqual([r.enviados.length, r.escrituras], [2, []], String(falla));
+    }
+    mundo.push = () => 201;
+    r = await vuelta();
+    assert.deepEqual([r.enviados.length, JSON.parse(kv.datos.get('push:avisadas'))], [2, ['9001', '9002']]);
+    assert.equal((await vuelta()).enviados.length, 0);
+  });
+});
+
+await testA('cron: hasta 5 preguntas por vuelta, las más viejas primero, y entra en los pedidos de un Worker', async () => {
+  const preguntas = Array.from({ length: 8 }, (_, i) => preguntaML(8 - i));
+  await conAvisos({ preguntas }, async ({ kv, anotar, vuelta }) => {
+    await anotar(...[1, 2, 3, 4, 5].map(n => suscriptor(n)));
+    let r = await vuelta();
+    assert.equal(r.enviados.length, 25);
+    assert.ok(r.pedidos.length <= 45, `${r.pedidos.length} pedidos`);
+    assert.deepEqual(JSON.parse(kv.datos.get('push:avisadas')), ['9001', '9002', '9003', '9004', '9005']);
+    r = await vuelta();
+    assert.equal(r.enviados.length, 15);
+    assert.deepEqual(r.escrituras, ['push:avisadas']);
+  });
+  await conAvisos({}, async ({ env, kv }) => {
+    await kv.put('push:avisadas', JSON.stringify(Array.from({ length: 500 }, (_, i) => `v${i}`)));
+    const s = suscriptor();
+    globalThis.fetch = async () => new Response(null, { status: 201 });
+    await AV.avisar(env, [{ endpoint: s.endpoint, ...s.cuerpo.keys }], await WP.generarVapid(), [{ id: 1, aviso: { titulo: 't' } }]);
+    const ids = JSON.parse(kv.datos.get('push:avisadas'));
+    assert.deepEqual([ids.length, ids[0], ids.at(-1)], [500, 'v1', '1']);
+  });
+});
+
+await testA('cron: fallas de MercadoLibre o del historial no rompen ni marcan; el título es un extra', async () => {
+  const s = suscriptor();
+  await conAvisos({ preguntas: [preguntaML(1)], ml: ruta => (ruta.startsWith('/my/') ? { status: 500, cuerpo: { message: 'boom' } } : null) }, async ({ mundo, kv, anotar, vuelta }) => {
+    await anotar(s);
+    let r = await vuelta();
+    assert.deepEqual([r.enviados.length, r.escrituras], [0, []]);
+    assert.ok(mundo.registrado.some(l => l.startsWith('avisos 500')));
+    mundo.ml = ruta => (ruta.startsWith('/items') ? { status: 500, cuerpo: {} } : null);
+    r = await vuelta();
+    assert.equal(JSON.parse(descifrar(r.enviados[0].init.body, s)).titulo, 'Tu publicación');
+    assert.deepEqual(JSON.parse(kv.datos.get('push:avisadas')), ['9001']);
+  });
+});
+
+test('cron: cuándo usa, renueva o deja el token', () => {
+  const m = falta => AV.momentoDelToken(1e12 + falta * 60e3, 1e12);
+  assert.deepEqual([300, 23, 22, 12, 3, 2, 1, 0, -5, -15, -16, -600].map(m),
+    ['usar', 'usar', 'renovar', 'renovar', 'renovar', 'esperar', 'esperar', 'esperar', 'esperar', 'esperar', 'renovar', 'renovar']);
+  assert.ok(AV.ADELANTO - AV.MARGEN >= 2 * 10 * 60e3, 'con una vuelta cada 10 minutos entran dos intentos');
+});
+
+await testA('cron: renueva el token por adelantado una sola vez; en el momento de la app no toca nada', async () => {
+  const s = suscriptor();
+  await conAvisos({ preguntas: [preguntaML(1)], vence: Date.now() + 12 * 60e3 }, async ({ mundo, kv, anotar, vuelta, llamar }) => {
+    await anotar(s);
+    let r = await vuelta();
+    assert.equal(r.pedidos[0], 'POST /oauth/token');
+    assert.deepEqual([mundo.refrescos, r.enviados.length, JSON.parse(kv.datos.get('ml:tokens')).refresh_token], [1, 1, 'r2']);
+    await llamar('/api/preguntas');
+    r = await vuelta();
+    assert.deepEqual([mundo.refrescos, r.escrituras], [1, []], 'ni la app ni la vuelta siguiente renuevan de nuevo');
+  });
+  for (const vence of [Date.now() + 60e3, Date.now() - 5 * 60e3]) {
+    await conAvisos({ preguntas: [preguntaML(1)], vence }, async ({ mundo, anotar, vuelta }) => {
+      await anotar(s);
+      const r = await vuelta();
+      assert.deepEqual([r.pedidos, r.escrituras, mundo.refrescos], [[], [], 0]);
+    });
+  }
+  // Falla el adelantado: el token viejo todavía sirve, así que se avisa igual y no se reintenta en la misma vuelta.
+  await conAvisos({ preguntas: [preguntaML(1)], vence: Date.now() + 12 * 60e3, ml: ruta => (ruta === '/oauth/token' ? { status: 500, cuerpo: { error: 'x' } } : null) }, async ({ anotar, vuelta }) => {
+    await anotar(s);
+    const r = await vuelta();
+    assert.equal(r.pedidos.filter(p => p.includes('/oauth/token')).length, 1);
+    assert.equal(r.enviados.length, 1);
+  });
+});
+
+await testA('cron: con el token abandonado, el cron y la app a la vez comparten UN solo refresco', async () => {
+  const s = suscriptor();
+  await conAvisos({ preguntas: [preguntaML(1)], vence: Date.now() - HORA }, async ({ mundo, anotar, vuelta, llamar }) => {
+    await anotar(s);
+    const [r, app] = await Promise.all([vuelta(), llamar('/api/preguntas'), llamar('/api/preguntas')]);
+    assert.deepEqual([mundo.refrescos, app.status, r.enviados.length], [1, 200, 1]);
+  });
+});
+
+await testA('/api/avisos/prueba: manda solo a un dispositivo anotado; dado de baja lo borra; si el servicio falla lo dice', async () => {
+  const a = suscriptor(1), b = suscriptor(2);
+  await conAvisos({}, async ({ llamar, anotar, mundo, kv }) => {
+    await anotar(a, b);
+    for (const cuerpo of [{}, { endpoint: 'https://evil.com/x' }, { endpoint: suscriptor(9).endpoint }]) assert.equal((await llamar('/api/avisos/prueba', cuerpo)).status, 410);
+    assert.equal(mundo.enviados.length, 0);
+    assert.equal((await llamar('/api/avisos/prueba', { endpoint: b.endpoint })).ok, true);
+    assert.deepEqual(mundo.enviados.map(e => e.url), [b.endpoint]);
+    assert.equal(JSON.parse(descifrar(mundo.enviados[0].init.body, b)).prueba, true);
+    mundo.push = () => 500;
+    const mal = await llamar('/api/avisos/prueba', { endpoint: b.endpoint });
+    assert.equal(mal.status, 502);
+    assert.match(mal.error, /no aceptó el aviso \(500\)/);
+    mundo.push = () => 410;
+    assert.equal((await llamar('/api/avisos/prueba', { endpoint: b.endpoint })).status, 410);
+    assert.deepEqual(JSON.parse(kv.datos.get('push:subs')).map(s => s.endpoint), [a.endpoint]);
+    assert.ok(!mundo.pedidos.some(p => !p.startsWith('PUSH ')), 'no se le pide nada a MercadoLibre');
+  });
+});
+
+/** El sw.js REAL con un entorno de service worker de mentira. */
+function montarSW(ventanas = []) {
+  const manejadores = {}, mostradas = [], abiertas = [];
+  const self = { addEventListener: (n, f) => { manejadores[n] = f; }, skipWaiting() {},
+    registration: { scope: 'https://app.test/', showNotification: async (titulo, op) => mostradas.push({ titulo, ...op }) },
+    clients: { matchAll: async () => ventanas, openWindow: async u => abiertas.push(u), claim() {} } };
+  vm.runInNewContext(readFileSync(new URL('../sw.js', import.meta.url), 'utf8'), { self, URL, encodeURIComponent, caches: {}, location: { origin: 'https://app.test' } });
+  const disparar = async (nombre, evento) => { let espera; manejadores[nombre]({ ...evento, waitUntil: p => { espera = p; } }); await espera; };
+  const tocar = async data => { let cerrada = false; await disparar('notificationclick', { notification: { data, close: () => { cerrada = true; } } }); assert.equal(cerrada, true); };
+  return { mostradas, abiertas, disparar, tocar };
+}
+const ventanaSW = url => ({ url, mensajes: [], foco: 0, postMessage(m) { this.mensajes.push({ ...m }); }, focus() { this.foco++; } });
+
+await testA('sw.js: muestra el aviso (también si llega ilegible) y al tocarlo abre la app en las preguntas', async () => {
+  const sw = montarSW();
+  await sw.disparar('push', { data: { json: () => ({ titulo: 'Taladro', texto: 'Pregunta nueva: ¿hay?', tag: 'pregunta-1', registroId: 'reg-1' }) } });
+  assert.deepEqual([sw.mostradas[0].titulo, sw.mostradas[0].body, sw.mostradas[0].tag, sw.mostradas[0].data.registroId], ['Taladro', 'Pregunta nueva: ¿hay?', 'pregunta-1', 'reg-1']);
+  await sw.disparar('push', { data: { json: () => { throw new Error('no es JSON'); } } });
+  await sw.disparar('push', { data: null });
+  assert.deepEqual(sw.mostradas.slice(1).map(m => [m.titulo, m.body]), Array(2).fill(['VendeloYa', 'Tenés una pregunta sin responder.']));
+  await sw.tocar({ registroId: 'reg-1' });
+  await sw.tocar({ registroId: '' });
+  await sw.tocar({ prueba: true });
+  assert.deepEqual(sw.abiertas, ['./?preguntas=reg-1', './?preguntas=', './']);
+
+  const demo = ventanaSW('https://app.test/?demo=1'), ajena = ventanaSW('https://otra.test/'), app = ventanaSW('https://app.test/index.html');
+  const abierta = montarSW([demo, ajena, app]);
+  await abierta.tocar({ registroId: 'reg-2' });
+  await abierta.tocar({ prueba: true });
+  assert.deepEqual([app.mensajes, app.foco, abierta.abiertas], [[{ tipo: 'abrir-preguntas', registroId: 'reg-2' }], 2, []]);
+  assert.deepEqual([demo.foco, ajena.foco], [0, 0]);
+});
+
+/** Ajustes: el avisos.js REAL contra un navegador de mentira. `pasos` anota el orden de lo que pasa. */
+function montarAvisos({ permiso = 'default', responde = 'granted', soporte = true, demo = false, clave = true, suscripta = null, falla = {}, claveW = b64(Buffer.alloc(65, 4)) } = {}) {
+  const els = new Map(), pasos = [], llamadas = [];
+  const $ = id => { if (!els.has(id)) els.set(id, { textContent: '', hidden: true, disabled: false }); return els.get(id); };
+  let actual = null;
+  const nuevaSub = (claveBytes, endpoint = 'https://fcm.googleapis.com/fcm/send/x') => ({ endpoint, options: { applicationServerKey: claveBytes },
+    toJSON: () => ({ endpoint, keys: { p256dh: 'p', auth: 'a' } }), unsubscribe: async () => { pasos.push('baja'); actual = null; return true; } });
+  if (suscripta) actual = nuevaSub(new Uint8Array(deB64(suscripta)).buffer);
+  const registro = { pushManager: { getSubscription: async () => actual,
+    subscribe: async op => { pasos.push('suscribe'); assert.equal(op.userVisibleOnly, true); actual = nuevaSub(op.applicationServerKey.buffer); return actual; } } };
+  const ventana = soporte ? { PushManager: {}, Notification: { permission: permiso, requestPermission: async () => { pasos.push('permiso'); ventana.Notification.permission = responde; return responde; } } } : {};
+  const navegador = soporte ? { serviceWorker: { getRegistration: async () => registro, register: async () => registro, ready: Promise.resolve(registro) } } : {};
+  const api = async (ruta, cuerpo) => {
+    pasos.push(ruta); llamadas.push({ ruta, cuerpo });
+    if (falla[ruta]) throw falla[ruta];
+    return ruta === '/api/avisos/clave' ? { clave: claveW } : { ok: true };
+  };
+  const d = AvisosVY.crearAvisos({ $, api, demo, hayClave: () => clave, navegador, ventana, espera: 50 });
+  const botones = () => ['activar', 'desactivar', 'probar'].filter(b => !$(`avisos-${b}`).hidden);
+  return { d, $, pasos, llamadas, botones, sub: () => actual, estado: () => $('avisos-estado').textContent, mensaje: () => $('avisos-mensaje').textContent, claveW };
+}
+
+await testA('avisos (Ajustes): el permiso se pide solo al tocar Activar, antes que nada; queda suscripto y anotado', async () => {
+  const m = montarAvisos();
+  await m.d.sincronizar();
+  await m.d.alAbrirAjustes();
+  assert.deepEqual([m.pasos, m.botones()], [[], ['activar']]);
+  const activando = m.d.activar();
+  assert.deepEqual(m.pasos, ['permiso'], 'pegado al toque, sin esperar nada antes');
+  m.d.activar();
+  await activando;
+  assert.deepEqual(m.pasos, ['permiso', '/api/avisos/clave', 'suscribe', '/api/avisos/suscribir']);
+  assert.deepEqual(m.llamadas[1].cuerpo, { endpoint: 'https://fcm.googleapis.com/fcm/send/x', keys: { p256dh: 'p', auth: 'a' } });
+  assert.deepEqual(m.botones(), ['desactivar', 'probar']);
+  assert.match(m.estado(), /activados en este dispositivo/);
+  assert.match(m.mensaje(), /Listo/);
+  await m.d.probar();
+  assert.deepEqual(m.llamadas.at(-1), { ruta: '/api/avisos/prueba', cuerpo: { endpoint: 'https://fcm.googleapis.com/fcm/send/x' } });
+  assert.match(m.mensaje(), /prueba enviado/);
+  await m.d.desactivar();
+  assert.deepEqual(m.pasos.slice(-2), ['/api/avisos/desuscribir', 'baja']);
+  assert.deepEqual([m.sub(), m.botones()], [null, ['activar']]);
+});
+
+await testA('avisos (Ajustes): sin soporte, bloqueado, sin permiso o sin clave: mensaje claro y nada se anota', async () => {
+  const sin = montarAvisos({ soporte: false });
+  await sin.d.alAbrirAjustes(); await sin.d.activar(); await sin.d.alCerrarSesion();
+  assert.match(sin.estado(), /no permite recibir avisos.*iPhone/);
+  assert.deepEqual([sin.pasos, sin.botones()], [[], []]);
+  const bloqueado = montarAvisos({ permiso: 'denied', responde: 'denied' });
+  await bloqueado.d.alAbrirAjustes();
+  assert.match(bloqueado.estado(), /bloqueados/);
+  assert.deepEqual([bloqueado.pasos, bloqueado.botones()], [[], []]);
+  const niega = montarAvisos({ responde: 'denied' });
+  await niega.d.activar();
+  assert.match(niega.estado(), /bloqueados/);
+  assert.deepEqual(niega.pasos, ['permiso']);
+  const cierra = montarAvisos({ responde: 'default' });
+  await cierra.d.activar();
+  assert.match(cierra.mensaje(), /No diste el permiso/);
+  assert.deepEqual([cierra.pasos, cierra.botones()], [['permiso'], ['activar']]);
+  const sinClave = montarAvisos({ clave: false });
+  await sinClave.d.alAbrirAjustes(); await sinClave.d.activar(); await sinClave.d.sincronizar();
+  assert.match(sinClave.estado(), /clave de la app/);
+  assert.deepEqual(sinClave.pasos, []);
+});
+
+await testA('avisos (Ajustes): en el demo no se pide permiso, no se suscribe ni se llama a nada', async () => {
+  const m = montarAvisos({ demo: true });
+  await m.d.alAbrirAjustes(); await m.d.activar();
+  assert.deepEqual(m.botones(), ['desactivar', 'probar']);
+  await m.d.probar(); await m.d.desactivar(); await m.d.sincronizar(); await m.d.alCerrarSesion();
+  assert.deepEqual([m.pasos, m.botones()], [[], ['activar']]);
+  assert.match(m.estado(), /Modo demo/);
+});
+
+await testA('avisos (Ajustes): fallas y estados viejos no dejan el dispositivo a medias', async () => {
+  const mal = montarAvisos({ falla: { '/api/avisos/suscribir': new Error('Clave incorrecta.') } });
+  await mal.d.activar();
+  assert.deepEqual([mal.sub(), mal.botones()], [null, ['activar']]);
+  assert.match(mal.mensaje(), /No se pudieron activar los avisos: Clave incorrecta/);
+  const vieja = montarAvisos({ permiso: 'granted', suscripta: b64(Buffer.alloc(65, 9)) });
+  await vieja.d.activar();
+  assert.deepEqual(vieja.pasos.slice(1), ['/api/avisos/clave', 'baja', 'suscribe', '/api/avisos/suscribir']);
+  const cambio = montarAvisos({ permiso: 'granted', suscripta: b64(Buffer.alloc(65, 9)) });
+  await cambio.d.sincronizar();
+  assert.deepEqual(cambio.pasos, ['/api/avisos/clave', 'baja']);
+  const igual = montarAvisos({ permiso: 'granted', suscripta: b64(Buffer.alloc(65, 4)) });
+  await igual.d.sincronizar();
+  assert.deepEqual(igual.pasos, ['/api/avisos/clave', '/api/avisos/suscribir']);
+  const sinRed = montarAvisos({ permiso: 'granted', suscripta: b64(Buffer.alloc(65, 4)), falla: { '/api/avisos/desuscribir': new Error('sin señal') } });
+  await sinRed.d.desactivar();
+  assert.equal(sinRed.sub(), null);
+  const caida = montarAvisos({ permiso: 'granted', suscripta: b64(Buffer.alloc(65, 4)), falla: { '/api/avisos/prueba': errorHTTP('dado de baja', 410) } });
+  await caida.d.probar();
+  assert.deepEqual([caida.sub(), caida.mensaje(), caida.botones()], [null, 'dado de baja', ['activar']]);
+  const sigue = montarAvisos({ permiso: 'granted', suscripta: b64(Buffer.alloc(65, 4)), falla: { '/api/avisos/prueba': errorHTTP('se cayó', 502) } });
+  await sigue.d.probar();
+  assert.deepEqual([!!sigue.sub(), sigue.mensaje()], [true, 'se cayó']);
+  // lo que está en vuelo al abrir la app no vuelve a anotar lo que se desactiva enseguida
+  const juntos = montarAvisos({ permiso: 'granted', suscripta: b64(Buffer.alloc(65, 4)) });
+  await Promise.all([juntos.d.sincronizar(), juntos.d.desactivar()]);
+  assert.deepEqual(juntos.pasos, ['/api/avisos/clave', '/api/avisos/suscribir', '/api/avisos/desuscribir', 'baja']);
+  const sale = montarAvisos({ permiso: 'granted', suscripta: b64(Buffer.alloc(65, 4)), clave: false });
+  await sale.d.alCerrarSesion();
+  assert.deepEqual([sale.pasos, sale.sub()], [['baja'], null]);
+});
+
+test('avisos (al tocar uno): abre esa publicación sin pisar una respuesta a medio escribir', () => {
+  assert.equal(AvisosVY.destinoDeAviso('?demo=1'), null);
+  assert.deepEqual(AvisosVY.destinoDeAviso('?preguntas=reg-1'), { registroId: 'reg-1', resto: '' });
+  assert.deepEqual(AvisosVY.destinoDeAviso('?demo=1&preguntas='), { registroId: '', resto: '?demo=1' });
+  const abiertas = [], recargas = [], toasts = [], textareas = [];
+  const panel = { open: false, querySelectorAll: () => textareas };
+  const pub = { reg: null, ocupado: false };
+  const regs = [{ id: 'a', estado: 'publicada' }, { id: 'b', estado: 'publicada' }, { id: 'c', estado: 'borrador' }];
+  const abrir = AvisosVY.crearApertura({ $: () => panel, pub, toast: t => toasts.push(t), registros: () => regs,
+    abrirPublicacion: r => abiertas.push(r.id), cargarPreguntasDe: id => recargas.push(id) });
+  abrir('a'); abrir(''); abrir('c'); abrir('no-esta');
+  assert.deepEqual([abiertas, toasts.length], [['a'], 3]);
+  assert.match(toasts[0], /Importar de MercadoLibre/);
+  Object.assign(panel, { open: true }); pub.reg = regs[0];
+  abrir('a'); abrir('b');
+  assert.deepEqual([recargas, abiertas], [['a'], ['a', 'b']]);
+  textareas.push({ value: 'te contesto…' });
+  abrir('a'); abrir('b');
+  textareas[0].value = '  ';
+  pub.ocupado = true; abrir('b');
+  assert.deepEqual([recargas.length, abiertas.length, toasts.length], [1, 2, 6]);
+});
+
+test('avisos está cableado: index.html, app.js, sw.js y wrangler.toml', () => {
+  const lee = f => readFileSync(new URL(f, import.meta.url), 'utf8');
+  const html = lee('../index.html'), sw = lee('../sw.js'), front = lee('../avisos.js');
+  for (const id of ['avisos-estado', 'avisos-activar', 'avisos-desactivar', 'avisos-probar', 'avisos-mensaje']) assert.equal(html.split(`id="${id}"`).length, 2, id);
+  assert.ok(html.indexOf('src="avisos.js') > 0 && html.indexOf('src="avisos.js') < html.indexOf('src="app.js'));
+  assert.ok(sw.includes("'avisos.js?v=1'"));
+  for (const [id, fn] of [['avisos-activar', 'activar'], ['avisos-desactivar', 'desactivar'], ['avisos-probar', 'probar']]) {
+    assert.ok(fuenteApp.includes(`$('${id}').addEventListener('click', avisosPush.${fn});`), id);
+  }
+  for (const pedazo of ['avisosPush.alAbrirAjustes();', 'avisosPush.alCerrarSesion();', 'avisosPush.sincronizar();', 'AvisosVY.destinoDeAviso(location.search)', "e.data?.tipo !== 'abrir-preguntas'"]) assert.ok(fuenteApp.includes(pedazo), pedazo);
+  assert.equal(front.match(/requestPermission\(/g).length, 1);
+  assert.doesNotMatch(fuenteApp, /requestPermission/);
+  assert.match(lee('./wrangler.toml'), /^\[triggers\]\r?\ncrons = \["\*\/10 \* \* \* \*"\]/m);
+});
+
 console.log(`\n${n} tests en verde`);

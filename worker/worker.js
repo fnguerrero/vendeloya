@@ -28,6 +28,13 @@
      GET  /api/ventas?desde=N             ventas de la cuenta, más nuevas primero (paginado, solo lectura)
      GET  /api/ventas/<pack>/mensajes     mensajes de post-venta, SIN marcarlos como leídos
      POST /api/ventas/<venta>/mensaje     envía UN mensaje de post-venta (lo escribe y confirma la persona; no se reintenta)
+     GET  /api/avisos/clave               clave pública para suscribirse a los avisos (genera el par la primera vez)
+     POST /api/avisos/suscribir           anota este dispositivo (solo direcciones de servicios de push conocidos)
+     POST /api/avisos/desuscribir         lo saca
+     POST /api/avisos/prueba              le manda un aviso de prueba
+
+   Cron (cada 10 minutos, ver wrangler.toml): si hay algún dispositivo anotado, mira las preguntas sin responder
+   y avisa las nuevas, una sola vez cada una.
 
    Todo /api/* pide el header x-clave = APP_SECRET. El Origin solo no
    alcanza: cualquiera lo falsifica con curl, y esta app publica en la
@@ -36,6 +43,7 @@
 
 import { identificar, completarAtributos, responderPregunta as borradorConIA } from './ia.js';
 import * as registros from './registros.js';
+import * as avisos from './avisos.js';
 import { idItemValido, itemEliminado, fichaImportable, agruparItems, registroImportado } from './importacion.js';
 import { validarMensaje, errorDeVentas, indiceDeRegistros, fichaVenta, fichaMensaje, ordenarMensajes, bloqueoDeConversacion } from './ventas.js';
 import { elegirAtributos, armarItem, faltantes, precioDeReferencia, redondearPrecio, erroresML, limpiarDescripcion, aplicarGtin, aplicarDefaults, separarCausas, armarSeguimiento, estadoPublicacion, cambioPublicacion, validarRespuesta, elegirParecidos, leerComisiones, leerVisitas, bloqueoPorPermisos, mensajePermisoPreguntas, paraHuella, marcarValidado, estaValidado, gastarValidacion, CONDICIONES, requisitosDeGuia, armarBusquedaGuia, elegirGuia, filaDeGuia, tallesDeGuia, aplicarGuia, validarDescripcion, limpiarVariantes, conVariante, fotosDeVariante, etiquetaVariante, itemsDeRegistro, juntarSeguimiento, leerCondicionales, atributoParaML } from './logica.js';
@@ -185,6 +193,11 @@ async function token(env) {
   const guardado = await env.KV.get('ml:tokens', 'json');
   if (!guardado) return null;
   if (Date.now() < guardado.vence) return guardado;
+  return renovar(env, guardado);
+}
+
+/** Renueva el token guardado. El único lugar que gasta el refresh token (lo usan la app y el cron). */
+function renovar(env, guardado) {
   // El refresh token se gasta al usarlo: si dos pedidos simultáneos (la app lanza varios a la vez)
   // lo usan, el segundo falla. Todos esperan el mismo refresco.
   if (refrescoEnCurso) return refrescoEnCurso;
@@ -957,6 +970,52 @@ async function importar(env, cuerpo) {
   return { importadas, yaEstaban, fallaron, pendientes, sinDescripcion: sinDescripcion.filter(id => r.agregados.includes(id)) };
 }
 
+/* ---------- aviso de preguntas nuevas (el cron) ---------- */
+
+/** ¿Puede el cron consultar a MercadoLibre ahora? Cuándo renueva está explicado en avisos.js. */
+async function tokenParaElCron(env) {
+  const guardado = await env.KV.get('ml:tokens', 'json');
+  if (!guardado) return false;
+  const momento = avisos.momentoDelToken(guardado.vence, Date.now());
+  if (momento === 'renovar') await renovar(env, guardado);
+  return momento !== 'esperar';
+}
+
+/** Título y registro de cada ítem preguntado: del historial y, si no está ahí, de MercadoLibre. Es un extra. */
+async function datosDeItems(env, ids) {
+  const datos = new Map();
+  try {
+    const pubs = await registros.publicadas(env);
+    const titulos = new Map((await registros.listar(env)).registros.map(r => [r.id, r.titulo]));
+    for (const p of pubs) for (const i of itemsDeRegistro(p)) if (ids.includes(i.id)) datos.set(i.id, { registroId: p.id, titulo: titulos.get(p.id) });
+  } catch (e) { console.log('avisos: historial', e.message); }
+  const faltan = ids.filter(id => !datos.get(id)?.titulo);
+  if (faltan.length) {
+    try {
+      const { datos: lista } = await ml(env, `/items?ids=${faltan.map(encodeURIComponent).join(',')}&attributes=id,title`);
+      for (const r of lista || []) if (r.code === 200 && r.body) datos.set(r.body.id, { ...datos.get(r.body.id), titulo: r.body.title });
+    } catch (e) { console.log('avisos: títulos', e.status || 500); }
+  }
+  return datos;
+}
+
+async function revisarPreguntasNuevas(env) {
+  // Sin dispositivos anotados no se le pide nada a MercadoLibre (ni se toca el token).
+  const dispositivos = await avisos.suscripciones(env);
+  if (!dispositivos.length) return;
+  const vapid = await avisos.vapidGuardado(env);
+  if (!vapid || !(await tokenParaElCron(env))) return;
+  const { preguntas: lista } = await preguntasSinResponder(env);
+  const nuevas = await avisos.sinAvisar(env, lista);
+  if (!nuevas.length) return;
+  const items = await datosDeItems(env, [...new Set(nuevas.map(q => q.item_id).filter(Boolean))]);
+  const r = await avisos.avisar(env, dispositivos, vapid, nuevas.map(q => {
+    const item = items.get(q.item_id);
+    return { id: q.id, aviso: avisos.avisoDePregunta(q, item?.titulo, item?.registroId) };
+  }));
+  if (r.avisadas) await env.KV.delete('seguimiento');   // que al abrir la app el historial ya las cuente
+}
+
 /* ---------- ventas y mensajes de post-venta ----------
    Nada de acá se escribe en el KV ni en los logs: los datos de quien compra van de MercadoLibre a la pantalla. */
 
@@ -1045,6 +1104,11 @@ async function enviarMensaje(env, ventaId, cuerpo) {
 /* ---------- entrada ---------- */
 
 export default {
+  async scheduled(evento, env) {
+    try { await revisarPreguntasNuevas(env); }
+    catch (e) { console.log('avisos', e.status || 500, e.message); }
+  },
+
   async fetch(request, env) {
     const url = new URL(request.url);
 
@@ -1072,6 +1136,7 @@ export default {
       if (request.method === 'GET' && url.pathname === '/api/comision') return json(await comision(env, url.searchParams.get('categoria'), url.searchParams.get('precio')), 200, origen);
       if (request.method === 'GET' && url.pathname === '/api/importables') return json(await importables(env, url.searchParams.get('desde')), 200, origen);
       if (request.method === 'GET' && url.pathname === '/api/ventas') return json(await ventas(env, url.searchParams.get('desde')), 200, origen);
+      if (request.method === 'GET' && url.pathname === '/api/avisos/clave') return json(await avisos.clavePublica(env), 200, origen);
       const charla = /^\/api\/ventas\/(\d{1,25})\/mensajes$/.exec(url.pathname);
       if (request.method === 'GET' && charla) return json(await mensajesDeVenta(env, charla[1]), 200, origen);
 
@@ -1104,7 +1169,8 @@ export default {
       const envio = /^\/api\/ventas\/(\d{1,25})\/mensaje$/.exec(url.pathname);
       if (envio) return json(await enviarMensaje(env, envio[1], cuerpo), 200, origen);
 
-      const rutas = { '/api/analizar': analizar, '/api/categoria': cambiarCategoria, '/api/revisar': revisar, '/api/publicar': publicar, '/api/guia-talles': guiaTalles, '/api/condicionales': condicionales, '/api/importar': importar };
+      const rutas = { '/api/analizar': analizar, '/api/categoria': cambiarCategoria, '/api/revisar': revisar, '/api/publicar': publicar, '/api/guia-talles': guiaTalles, '/api/condicionales': condicionales, '/api/importar': importar,
+        '/api/avisos/suscribir': avisos.suscribir, '/api/avisos/desuscribir': avisos.desuscribir, '/api/avisos/prueba': avisos.prueba };
       const ruta = rutas[url.pathname];
       if (!ruta) return json({ error: 'No existe.' }, 404, origen);
       return json(await ruta(env, cuerpo), 200, origen);

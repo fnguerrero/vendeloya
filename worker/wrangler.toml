@@ -2,6 +2,11 @@ name = "vendeloya"
 main = "worker.js"
 compatibility_date = "2026-09-01"
 
+# «Aviso de preguntas nuevas»: cada 10 minutos. Sin dispositivos anotados no
+# consulta a MercadoLibre.
+[triggers]
+crons = ["*/10 * * * *"]
+
 # Donde queda el token de MercadoLibre. Rota en cada renovación (el refresh
 # token es de un solo uso), por eso no puede ser un secreto fijo.
 # El id sale de:  npx wrangler kv namespace create KV

@@ -39,6 +39,12 @@ Cada análisis es un registro guardado en el KV del Worker (`reg:<id>`, con foto
 
 El botón **Ventas y mensajes** de «Tus publicaciones» lista las ventas de la cuenta y, al tocar una, sus mensajes de post-venta (mirarlos no los marca como leídos). Un mensaje sale solo después de ver el texto y tocar **Sí, enviar**; nunca se reintenta solo. Los datos de quien compra no se guardan en el KV, en el navegador ni en los logs, y no se muestran teléfono, documento ni dirección.
 
+### Aviso de preguntas nuevas
+
+En **Ajustes → Avisos de preguntas nuevas → Activar avisos** el dispositivo queda anotado y recibe una notificación (Web Push) cuando entra una pregunta sin responder; al tocarla se abre la publicación con sus preguntas. El Worker revisa cada 10 minutos (cron de `wrangler.toml`) y, sin dispositivos anotados, no consulta a MercadoLibre. Cada pregunta se avisa una sola vez (en el KV quedan solo los ids). El aviso lleva el título y el comienzo de la pregunta, sin datos de quien pregunta. El par de claves VAPID lo genera el Worker y queda en el KV: no hay secretos nuevos que cargar. Hasta 5 dispositivos y 5 avisos por vuelta (el resto sale en la siguiente). En iPhone y iPad hay que instalar la app (Compartir → Agregar a inicio) antes de activarlos.
+
+Para ponerlo en marcha: `npx wrangler deploy` dentro de `worker/` (registra el cron) y después `npx wrangler deploy --config wrangler-app.toml` desde esta carpeta.
+
 ### Seguridad
 
 - El token de MercadoLibre vive en KV, porque el refresh token es de un solo uso y rota en cada renovación.

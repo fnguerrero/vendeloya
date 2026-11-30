@@ -2237,6 +2237,31 @@ $('importml').addEventListener('cancel', importador.alCancelar);
 
 $('refrescar-historial').addEventListener('click', () => cargarHistorial({ forzar: true }));
 
+/* ---------- ventas y mensajes de post-venta (el diálogo está en ventas.js) ---------- */
+
+const ventasML = VentasML.crearVentas({
+  $, api: (...a) => api(...a), pesos, crear: etiqueta => document.createElement(etiqueta),
+  // Igual que desde el historial: una publicada abre su panel; lo demás, el registro.
+  alVerRegistro: id => {
+    const r = historialVista.registros.find(x => x.id === id);
+    return r?.estado === 'publicada' ? abrirPublicacion(r) : abrirRegistro(id);
+  }
+});
+$('ventas-abrir').addEventListener('click', () => {
+  if (!clave() && !DEMO) { abrirConfig(); return; }
+  ventasML.abrir();
+});
+$('ventas-mas').addEventListener('click', ventasML.verMas);
+$('ventas-volver').addEventListener('click', ventasML.volver);
+$('ventas-registro').addEventListener('click', ventasML.verRegistro);
+$('ventas-mensajes-actualizar').addEventListener('click', ventasML.actualizarMensajes);
+$('ventas-texto').addEventListener('input', ventasML.escribir);
+$('ventas-revisar').addEventListener('click', ventasML.revisar);
+$('ventas-editar').addEventListener('click', ventasML.editar);
+$('ventas-enviar').addEventListener('click', ventasML.enviar);
+$('ventas-cerrar').addEventListener('click', ventasML.cerrar);
+$('ventas').addEventListener('cancel', ventasML.alCancelar);
+
 function volverAlInicio() {
   clearTimeout(guardadoTimer);
   if (estado.registroId && sinGuardar) guardar();
@@ -2839,8 +2864,12 @@ function demoImportar(ruta, cuerpo, regs, extra) {
   return res;
 }
 
+// Las ventas del demo viven en ventas.js: inventadas y en memoria (?falla=ventas, mensajes o enviar).
+const demoVentas = VentasML.crearDemo({ fallas: FALLAS, registros: () => Object.values(demoRegs()).filter(r => r.estado === 'publicada').map(r => r.id) });
+
 async function apiDemo(ruta, cuerpo, metodo) {
   await new Promise(r => setTimeout(r, 400));
+  if (ruta.startsWith('/api/ventas')) return demoVentas(ruta, cuerpo);
   const nombre = metodo === 'PUT' ? 'guardar' : ruta.split('/')[2];
   if (FALLAS.has(nombre)) throw new Error('Falla simulada del demo');
   const atributos = [

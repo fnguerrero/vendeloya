@@ -256,6 +256,29 @@ dialog.importml .titulo-seccion h2 { margin: 0; font-size: 1.05rem; }
 .importables img { flex: none; width: 48px; height: 48px; border-radius: var(--radio); object-fit: cover; background: var(--fondo); }
 .importables .item-texto strong { white-space: normal; overflow-wrap: anywhere; }
 #importml-estado:empty { display: none; }
+/* Ventas: la lista, la ficha de una venta y su conversación */
+#ventas-abrir { margin: 0 0 12px; }
+dialog.ventas { width: min(520px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; }
+dialog.ventas .titulo-seccion h2 { margin: 0; font-size: 1.05rem; }
+dialog.ventas h3 { margin: 16px 0 6px; font-size: 1rem; }
+.lista-ventas, .mensajes-venta { list-style: none; margin: 0; padding: 0; }
+.lista-ventas li { border-top: 1px solid var(--borde); }
+.venta { display: grid; gap: 2px; width: 100%; padding: 10px 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+.venta span, .venta-ficha span { color: var(--suave); font-size: .85rem; }
+.venta-ficha { display: grid; gap: 2px; margin-top: 6px; overflow-wrap: anywhere; }
+.venta-ficha span:empty { display: none; }
+.mensajes-venta { display: grid; gap: 8px; }
+.mensajes-venta li { justify-self: start; max-width: 85%; padding: 8px 10px; border-radius: var(--radio); background: var(--fondo); }
+.mensajes-venta li.mio { justify-self: end; background: var(--azul-claro); }
+.mensajes-venta p { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.mensajes-venta small { display: block; color: var(--suave); }
+.mensajes-venta small.nota { margin-top: 4px; }
+#ventas-contador { margin: 4px 0 0; text-align: right; }
+#ventas-contador.pasado { color: var(--error); }
+.venta-confirmar { margin-top: 14px; }
+.venta-confirmar p { margin: 0 0 6px; font-weight: 600; }
+.venta-confirmar blockquote { margin: 0; padding: 10px 12px; border-left: 3px solid var(--azul); background: var(--fondo); white-space: pre-wrap; overflow-wrap: anywhere; }
+#ventas-estado:empty, #ventas-mensajes-estado:empty { display: none; }
 .preguntas { list-style: none; margin: 0; padding: 0; }
 .preguntas li { display: grid; gap: 6px; padding: 10px 0; border-top: 1px solid var(--borde); }
 .preguntas li:first-child { border-top: 0; padding-top: 0; }

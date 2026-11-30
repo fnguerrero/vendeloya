@@ -25,6 +25,9 @@
      POST /api/publicaciones/<mlId>       precio | pausar | reactivar | vendida
      GET  /api/importables?desde=N        publicaciones de la cuenta que no están en el historial (paginado)
      POST /api/importar                   las suma al historial (en MercadoLibre solo lee)
+     GET  /api/ventas?desde=N             ventas de la cuenta, más nuevas primero (paginado, solo lectura)
+     GET  /api/ventas/<pack>/mensajes     mensajes de post-venta, SIN marcarlos como leídos
+     POST /api/ventas/<venta>/mensaje     envía UN mensaje de post-venta (lo escribe y confirma la persona; no se reintenta)
 
    Todo /api/* pide el header x-clave = APP_SECRET. El Origin solo no
    alcanza: cualquiera lo falsifica con curl, y esta app publica en la
@@ -34,6 +37,7 @@
 import { identificar, completarAtributos, responderPregunta as borradorConIA } from './ia.js';
 import * as registros from './registros.js';
 import { idItemValido, itemEliminado, fichaImportable, agruparItems, registroImportado } from './importacion.js';
+import { validarMensaje, errorDeVentas, indiceDeRegistros, fichaVenta, fichaMensaje, ordenarMensajes, bloqueoDeConversacion } from './ventas.js';
 import { elegirAtributos, armarItem, faltantes, precioDeReferencia, redondearPrecio, erroresML, limpiarDescripcion, aplicarGtin, aplicarDefaults, separarCausas, armarSeguimiento, estadoPublicacion, cambioPublicacion, validarRespuesta, elegirParecidos, leerComisiones, leerVisitas, bloqueoPorPermisos, mensajePermisoPreguntas, paraHuella, marcarValidado, estaValidado, gastarValidacion, CONDICIONES, requisitosDeGuia, armarBusquedaGuia, elegirGuia, filaDeGuia, tallesDeGuia, aplicarGuia, validarDescripcion, limpiarVariantes, conVariante, fotosDeVariante, etiquetaVariante, itemsDeRegistro, juntarSeguimiento, leerCondicionales, atributoParaML } from './logica.js';
 
 const MAX_ITEMS_VISITAS = 30;
@@ -73,7 +77,7 @@ function cors(origen) {
 
 const json = (datos, status, origen) => new Response(JSON.stringify(datos), {
   status,
-  headers: { 'content-type': 'application/json; charset=utf-8', ...cors(origen) }
+  headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...cors(origen) }
 });
 
 const html = (titulo, texto, status = 200) => new Response(
@@ -953,6 +957,91 @@ async function importar(env, cuerpo) {
   return { importadas, yaEstaban, fallaron, pendientes, sinDescripcion: sinDescripcion.filter(id => r.agregados.includes(id)) };
 }
 
+/* ---------- ventas y mensajes de post-venta ----------
+   Nada de acá se escribe en el KV ni en los logs: los datos de quien compra van de MercadoLibre a la pantalla. */
+
+const PAGINA_VENTAS = 20;
+const PAGINA_MENSAJES = 50;
+const MAX_PAGINAS_MENSAJES = 6;
+
+/** Una página de ventas. Es un solo pedido a MercadoLibre: nada se pide venta por venta. */
+async function ventas(env, desdeCrudo) {
+  const desde = Math.max(0, Math.floor(Number(desdeCrudo)) || 0);
+  const usuarioId = await idDeCuenta(env);
+  let datos;
+  try {
+    ({ datos } = await ml(env, `/orders/search?seller=${encodeURIComponent(usuarioId)}&sort=date_desc&offset=${desde}&limit=${PAGINA_VENTAS}`));
+  } catch (e) { throw errorDeVentas(e, 'ventas'); }
+  if (!Array.isArray(datos?.results)) throw Object.assign(new Error('MercadoLibre contestó algo que no es la lista de ventas.'), { status: 502 });
+  // A qué registro de la app corresponde cada producto. Es un extra: si el historial falla, las ventas salen igual.
+  let porMl = new Map();
+  try {
+    const pubs = await registros.publicadas(env);
+    const titulos = new Map((await registros.listar(env)).registros.map(r => [r.id, r.titulo]));
+    porMl = indiceDeRegistros(pubs, titulos);
+  } catch { console.log('ventas: no se pudo leer el historial'); }
+  const total = Number(datos.paging?.total);
+  const hasta = desde + PAGINA_VENTAS;
+  const hayMas = datos.results.length > 0 && (Number.isFinite(total) ? hasta < total : datos.results.length === PAGINA_VENTAS);
+  return { ventas: datos.results.filter(o => o?.id).map(o => fichaVenta(o, porMl)), siguiente: hayMas ? hasta : null };
+}
+
+/** La conversación de una venta (pack_id, o el id de la venta si no tiene). mark_as_read=false: mirar no marca nada. */
+async function mensajesDeVenta(env, conversacion) {
+  const usuarioId = await idDeCuenta(env);
+  const lista = [];
+  let bloqueo = null;
+  let incompleto = false;
+  for (let pagina = 0; ; pagina++) {
+    let datos;
+    try {
+      ({ datos } = await ml(env, `/messages/packs/${conversacion}/sellers/${encodeURIComponent(usuarioId)}?tag=post_sale&mark_as_read=false&limit=${PAGINA_MENSAJES}&offset=${pagina * PAGINA_MENSAJES}`));
+    } catch (e) { throw errorDeVentas(e, 'leer'); }
+    if (!Array.isArray(datos?.messages)) throw Object.assign(new Error('MercadoLibre contestó algo que no es la conversación.'), { status: 502 });
+    lista.push(...datos.messages.map(m => fichaMensaje(m, usuarioId)));
+    bloqueo = bloqueoDeConversacion(datos.conversation_status);
+    const total = Number(datos.paging?.total);
+    const hayMas = datos.messages.length > 0 && (Number.isFinite(total) ? lista.length < total : datos.messages.length === PAGINA_MENSAJES);
+    if (!hayMas) break;
+    if (pagina + 1 >= MAX_PAGINAS_MENSAJES) { incompleto = true; break; }
+  }
+  return { mensajes: ordenarMensajes(lista), bloqueo, incompleto };
+}
+
+const ENVIO_DUDOSO = 'No sé si el mensaje llegó: MercadoLibre no confirmó el envío. Mirá la conversación antes de mandarlo de nuevo.';
+
+/**
+ * Envía UN mensaje de post-venta. A quién va lo dice MercadoLibre (se lee la venta), no la app.
+ * El POST se hace una sola vez, pase lo que pase: reintentarlo podría mandarle dos mensajes a la persona.
+ */
+async function enviarMensaje(env, ventaId, cuerpo) {
+  const text = validarMensaje(cuerpo.texto);
+  const usuarioId = await idDeCuenta(env);
+  let orden;
+  try { orden = (await ml(env, `/orders/${ventaId}`)).datos; }
+  catch (e) {
+    // Falló antes de enviar: que no se confunda con un envío dudoso (por eso no sale como error 5xx).
+    if (!e.status || e.status >= 500) throw Object.assign(new Error('El mensaje no salió: MercadoLibre no contestó al buscar la venta. Probá de nuevo.'), { status: 424 });
+    throw errorDeVentas(e, 'ventas');
+  }
+  if (orden?.seller?.id != null && String(orden.seller.id) !== String(usuarioId)) {
+    throw Object.assign(new Error('Esa venta no es de tu cuenta.'), { status: 403 });
+  }
+  const compradorId = orden?.buyer?.id;
+  if (!compradorId) throw Object.assign(new Error('MercadoLibre no dice a quién escribirle en esta venta. Mandalo desde MercadoLibre.'), { status: 422 });
+  try {
+    await ml(env, `/messages/packs/${orden.pack_id || ventaId}/sellers/${encodeURIComponent(usuarioId)}?tag=post_sale`,
+      { metodo: 'POST', cuerpo: { from: { user_id: String(usuarioId) }, to: { user_id: String(compradorId) }, text } });
+  } catch (e) {
+    if (e.status === 409) throw e;   // sin token: no salió
+    if (!e.status || e.status === 408 || e.status >= 500) throw Object.assign(new Error(ENVIO_DUDOSO), { status: 502 });
+    const explicado = errorDeVentas(e, 'enviar');
+    if (explicado !== e) throw explicado;
+    throw Object.assign(new Error(`MercadoLibre no aceptó el mensaje: ${e.message}`), { status: e.status });
+  }
+  return { ok: true };
+}
+
 /* ---------- entrada ---------- */
 
 export default {
@@ -982,6 +1071,9 @@ export default {
       if (request.method === 'GET' && url.pathname === '/api/preguntas') return json(await preguntas(env), 200, origen);
       if (request.method === 'GET' && url.pathname === '/api/comision') return json(await comision(env, url.searchParams.get('categoria'), url.searchParams.get('precio')), 200, origen);
       if (request.method === 'GET' && url.pathname === '/api/importables') return json(await importables(env, url.searchParams.get('desde')), 200, origen);
+      if (request.method === 'GET' && url.pathname === '/api/ventas') return json(await ventas(env, url.searchParams.get('desde')), 200, origen);
+      const charla = /^\/api\/ventas\/(\d{1,25})\/mensajes$/.exec(url.pathname);
+      if (request.method === 'GET' && charla) return json(await mensajesDeVenta(env, charla[1]), 200, origen);
 
       if (Number(request.headers.get('content-length') || 0) > MAX_CUERPO) return json({ error: 'Las fotos pesan demasiado.' }, 413, origen);
 
@@ -1009,14 +1101,18 @@ export default {
       if (preg) return json(await (preg[2] === 'borrador' ? borradorRespuesta : responderPregunta)(env, preg[1], cuerpo), 200, origen);
       const pub = /^\/api\/publicaciones\/([A-Z]{3}\d{6,})$/.exec(url.pathname);
       if (pub) return json(await cambiarPublicacion(env, pub[1], cuerpo), 200, origen);
+      const envio = /^\/api\/ventas\/(\d{1,25})\/mensaje$/.exec(url.pathname);
+      if (envio) return json(await enviarMensaje(env, envio[1], cuerpo), 200, origen);
 
       const rutas = { '/api/analizar': analizar, '/api/categoria': cambiarCategoria, '/api/revisar': revisar, '/api/publicar': publicar, '/api/guia-talles': guiaTalles, '/api/condicionales': condicionales, '/api/importar': importar };
       const ruta = rutas[url.pathname];
       if (!ruta) return json({ error: 'No existe.' }, 404, origen);
       return json(await ruta(env, cuerpo), 200, origen);
     } catch (e) {
-      console.log(url.pathname, e.status || 500, e.message);
-      return json({ error: e.message, detalle: e.ml || null }, e.status && e.status < 600 ? e.status : 500, origen);
+      // En ventas la respuesta de MercadoLibre puede nombrar a quien compró: no va al log ni como detalle.
+      const privado = url.pathname.startsWith('/api/ventas');
+      console.log(...(privado ? ['/api/ventas', e.status || 500] : [url.pathname, e.status || 500, e.message]));
+      return json({ error: e.message, detalle: privado ? null : e.ml || null }, e.status && e.status < 600 ? e.status : 500, origen);
     }
   }
 };

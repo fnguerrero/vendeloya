@@ -12,9 +12,11 @@ config.js                        URL del Worker (no es secreta)
 wrangler-app.toml, .assetsignore deploy de la app y lo que NO se publica
 sw.js, manifest.webmanifest      instalable desde Chrome Android
 importar.js                      diálogo «Importar de MercadoLibre»
+ventas.js                        diálogo «Ventas»: ventas y mensajes de post-venta (y sus datos del demo)
 worker/worker.js                 backend en Cloudflare Workers: OAuth, MercadoLibre y rutas
 worker/registros.js              historial y borradores en el KV (reg:<id> + índice regs)
 worker/importacion.js            publicaciones que ya están en ML → registros del historial
+worker/ventas.js                 ventas y mensajes: qué se muestra, validación y permisos
 worker/ia.js                     las dos llamadas a Claude (claude-opus-5-5)
 worker/logica.js                 lógica pura: atributos, armado del ítem, precio, errores
 worker/test.mjs                  tests de logica.js sin red:  node worker/test.mjs
@@ -33,6 +35,10 @@ El flujo de punta a punta:
 
 Cada análisis es un registro guardado en el KV del Worker (`reg:<id>`, con fotos, análisis, lo editado y el estado), más un índice `regs` para la lista. Lo que se edita en la revisión se autoguarda a los 1,2 segundos. El registro abierto se recuerda en el navegador, así que al recargar se retoma. Estados: borrador, revisada (pasó el validador) y publicada (con el link). Como está en la nube, se ve igual desde el celu y la PC. Borrar del historial usa Deshacer y no despublica nada en MercadoLibre.
 
+### Ventas y mensajes
+
+El botón **Ventas y mensajes** de «Tus publicaciones» lista las ventas de la cuenta y, al tocar una, sus mensajes de post-venta (mirarlos no los marca como leídos). Un mensaje sale solo después de ver el texto y tocar **Sí, enviar**; nunca se reintenta solo. Los datos de quien compra no se guardan en el KV, en el navegador ni en los logs, y no se muestran teléfono, documento ni dirección.
+
 ### Seguridad
 
 - El token de MercadoLibre vive en KV, porque el refresh token es de un solo uso y rota en cada renovación.
@@ -45,7 +51,7 @@ Cada análisis es un registro guardado en el KV del Worker (`reg:<id>`, con foto
 1. **App de MercadoLibre** en https://developers.mercadolibre.com.ar/devcenter, con la cuenta principal:
    - Redirect URI: `https://vendeloya.fnguerrero.workers.dev/oauth/callback`
    - PKCE activado.
-   - Permisos: Usuarios y Publicación y sincronización, con lectura y escritura.
+   - Permisos: Usuarios y Publicación y sincronización, con lectura y escritura. Para preguntas y mensajes, Comunicaciones pre y post venta (lectura y escritura); para Ventas, Venta y envíos de un producto (lectura). Después de cambiar permisos hay que tocar «Volver a conectar» en Ajustes.
 2. **KV**: `npx wrangler kv namespace create KV` dentro de `worker/`, y pegar el `id` en `wrangler.toml`.
 3. **Secretos**: `powershell -ExecutionPolicy Bypass -File "W:\Working Folder Personal\Apps\VendeloYa\tools\cargar-secretos.ps1"` pide uno por uno `ML_CLIENT_ID`, `ML_CLIENT_SECRET`, `ANTHROPIC_API_KEY` y `APP_SECRET` (una clave inventada por vos), muestra cuáles quedaron cargados y abre la app. Mientras falte alguno, la app muestra **Falta configurar** arriba y dice cuáles.
 4. **Deploy del Worker**: `npx wrangler deploy` dentro de `worker/`.

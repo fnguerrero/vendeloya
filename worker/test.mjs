@@ -14,6 +14,7 @@ import {
   requisitosDeGuia, armarBusquedaGuia, elegirGuia, filaDeGuia, tallesDeGuia, aplicarGuia,
   validarDescripcion, limpiarTalles, conTalle, MAX_TALLES, itemsDeRegistro, juntarSeguimiento, limpiarVariantes, conVariante, etiquetaVariante, fotosDeVariante, leerCondicionales
 } from './logica.js';
+import { fichaVenta, MAX_MENSAJE } from './ventas.js';
 
 const attrs = JSON.parse(readFileSync(new URL('./fixtures/attrs-MLA5232.json', import.meta.url)));
 let n = 0;
@@ -3295,6 +3296,511 @@ test('importar está cableado: index.html, app.js y sw.js (cada ?v= de la págin
   }
   assert.match(fuenteApp, /ImportarML\.copiarFotos\(reg\.fotos, conPrecio, bajarFoto\)/);
   assert.doesNotMatch(readFileSync(new URL('../importar.js', import.meta.url), 'utf8'), /\bdocument\b|\bfetch\(/);
+});
+
+/* ---------- ventas y mensajes de post-venta: el Worker real contra un MercadoLibre de mentira ---------- */
+
+const VentasML = createRequire(import.meta.url)('../ventas.js');
+
+const SECRETOS = ['Zulma', 'Quiroga', 'ZULMA.Q', '1155550000', '30111222', 'Calle Falsa', 'zulma@example.com', '777001'];
+const orden = (n, extra = {}) => ({
+  id: 2000000000000 + n, pack_id: null, date_created: `2026-11-${String(28 - (n % 27)).padStart(2, '0')}T10:00:00.000-03:00`, status: 'paid', total_amount: 1000 * n,
+  seller: { id: 1 }, shipping: { id: 90 + n }, tags: ['paid', 'not_delivered'],
+  buyer: { id: 777001, nickname: 'ZULMA.Q', first_name: 'Zulma', last_name: 'Quiroga', email: 'zulma@example.com', phone: { number: '1155550000' }, billing_info: { doc_number: '30111222' }, address: { street_name: 'Calle Falsa' } },
+  order_items: [{ item: { id: `MLA${100000000 + n}`, title: `Producto vendido ${n}`, variation_attributes: [] }, quantity: 1, unit_price: 1000 * n }],
+  payments: [{ status: 'approved' }], ...extra
+});
+const mensajeML = (n, de, texto, extra = {}) => ({ id: `m${n}`, from: { user_id: de }, to: { user_id: de === 1 ? 777001 : 1 }, text: texto,
+  message_date: { created: `2026-11-20T10:${String(n % 60).padStart(2, '0')}:00.000Z` }, ...extra });
+
+/**
+ * El Worker real contra un MercadoLibre de mentira. `responder({ metodo, ruta, u, cuerpo })` puede devolver
+ * { status, cuerpo } o { red: true } (se corta la conexión) para reemplazar lo de siempre.
+ */
+async function conVentas({ ordenes = [], charlas = {}, responder = () => null, sinToken = false } = {}, fn) {
+  const { default: worker } = await import('./worker.js');
+  const pedidos = [], enviados = [], registrado = [];
+  const kv = fakeKV();
+  const original = globalThis.fetch, logOriginal = console.log;
+  globalThis.fetch = async (url, init = {}) => {
+    const ruta = String(url).replace('https://api.mercadolibre.com', '');
+    const metodo = init.method || 'GET';
+    const u = new URL(ruta, 'https://x');
+    const cuerpo = typeof init.body === 'string' ? JSON.parse(init.body) : null;
+    pedidos.push(`${metodo} ${ruta}`);
+    if (metodo === 'POST' && u.pathname.startsWith('/messages/')) enviados.push({ ruta, cuerpo });
+    const dar = (status, c) => new Response(JSON.stringify(c), { status, headers: { 'content-type': 'application/json' } });
+    const otro = responder({ metodo, ruta, u, cuerpo });
+    if (otro?.red) throw new TypeError('fetch failed');
+    if (otro) return dar(otro.status, otro.cuerpo);
+    let m;
+    if (u.pathname === '/orders/search') {
+      const offset = Number(u.searchParams.get('offset')), limit = Number(u.searchParams.get('limit'));
+      return dar(200, { results: ordenes.slice(offset, offset + limit), paging: { total: ordenes.length, offset, limit } });
+    }
+    if ((m = /^\/orders\/(\d+)$/.exec(u.pathname))) { const o = ordenes.find(x => String(x.id) === m[1]); return o ? dar(200, o) : dar(404, { message: 'order not found' }); }
+    if ((m = /^\/messages\/packs\/(\d+)\/sellers\/1$/.exec(u.pathname))) {
+      if (metodo === 'POST') return dar(201, { id: 'nuevo' });
+      const todos = charlas[m[1]] || [];
+      const offset = Number(u.searchParams.get('offset')), limit = Number(u.searchParams.get('limit'));
+      return dar(200, { paging: { total: todos.length, offset, limit }, conversation_status: { status: 'active' }, messages: todos.slice(offset, offset + limit) });
+    }
+    return dar(404, { message: `ruta no simulada: ${ruta}` });
+  };
+  console.log = (...a) => registrado.push(a.join(' '));
+  try {
+    if (!sinToken) await kv.put('ml:tokens', JSON.stringify({ access_token: 't', refresh_token: 'r', user_id: 1, vence: Date.now() + 3600e3 }));
+    const env = { KV: kv, APP_SECRET: 'secreto' };
+    const llamar = async (ruta, cuerpo, metodo, clave = 'secreto') => {
+      pedidos.length = 0;
+      const r = await worker.fetch(new Request(`https://w.test${ruta}`, { method: metodo || (cuerpo ? 'POST' : 'GET'), body: cuerpo ? JSON.stringify(cuerpo) : undefined,
+        headers: { origin: 'http://localhost:5610', 'x-clave': clave, 'content-type': 'application/json' } }), env);
+      return { status: r.status, cache: r.headers.get('cache-control'), ...(await r.json()), pedidos: [...pedidos] };
+    };
+    await fn({ llamar, kv, enviados, registrado });
+  } finally {
+    globalThis.fetch = original;
+    console.log = logOriginal;
+  }
+}
+const sinSecretos = (texto, donde) => { for (const s of SECRETOS) assert.ok(!texto.includes(s), `${donde} no puede tener «${s}»`); };
+const todoElKV = kv => JSON.stringify([...kv.datos]);
+const PA = { status: 403, cuerpo: { message: 'At least one policy returned UNAUTHORIZED.', code: 'PA_UNAUTHORIZED_RESULT_FROM_POLICIES', blocked_by: 'PolicyAgent', status: 403 } };
+
+await testA('/api/ventas: más nuevas primero, paginado, un solo pedido a ML por página y cada venta con su registro y variante', async () => {
+  const ordenes = Array.from({ length: 23 }, (_, i) => orden(i + 1));
+  ordenes[0] = orden(1, { pack_id: 2000000099999, order_items: [
+    { item: { id: 'MLA100000001', title: 'Remera', variation_attributes: [{ name: 'Color', value_name: 'Rojo' }, { name: 'Talle', value_name: 'M' }] }, quantity: 3, unit_price: 500 },
+    { item: { id: 'MLA100000002', title: 'Zapatillas' }, quantity: 1, unit_price: 900 }] });
+  await conVentas({ ordenes }, async ({ llamar, kv }) => {
+    await guardarReg(llamar, 'registro-talles', { id: 'MLA100000002', items: [{ talle: '40', id: 'MLA100000002' }, { talle: '41', id: 'MLA100000003' }] });
+    const r = await llamar('/api/ventas');
+    assert.equal(r.status, 200, r.error);
+    assert.deepEqual(r.pedidos, ['GET /orders/search?seller=1&sort=date_desc&offset=0&limit=20']);
+    assert.equal(r.ventas.length, 20);
+    assert.equal(r.siguiente, 20);
+    assert.deepEqual(r.ventas[0], { id: '2000000000001', conversacion: '2000000099999', fecha: '2026-11-27T10:00:00.000-03:00', estado: 'paid', pago: 'approved', envio: 'sin_entregar', total: 1000,
+      comprador: 'Zulma Quiroga', link: 'https://www.mercadolibre.com.ar/ventas/2000000099999/detalle', productos: [
+        { mlId: 'MLA100000001', titulo: 'Remera', variante: 'Color: Rojo · Talle: M', cantidad: 3, precio: 500, registroId: null },
+        { mlId: 'MLA100000002', titulo: 'Zapatillas', variante: 'Talle: 40', cantidad: 1, precio: 900, registroId: 'registro-talles' }] });
+    assert.equal(r.ventas[1].conversacion, '2000000000002', 'sin pack, la conversación es la venta');
+    assert.equal(r.cache, 'no-store');
+    const dos = await llamar('/api/ventas?desde=20');
+    assert.deepEqual([dos.ventas.length, dos.siguiente], [3, null]);
+    assert.ok(dos.pedidos.length === 1 && dos.pedidos[0].includes('offset=20'));
+    for (const s of ['1155550000', '30111222', 'Calle Falsa', 'zulma@example.com', '777001']) assert.ok(!JSON.stringify(r.ventas).includes(s), `no se devuelve ${s}`);
+    sinSecretos(todoElKV(kv), 'el KV');
+  });
+});
+
+test('ventas (ficha): estado de pago y envío solo con lo que trae la búsqueda; nombre o apodo', () => {
+  const f = extra => fichaVenta(orden(1, extra));
+  assert.equal(f({ payments: [{ status: 'rejected' }, { status: 'approved' }] }).pago, 'approved');
+  assert.equal(f({ payments: [{ status: 'approved' }, { status: 'refunded' }] }).pago, 'approved');
+  assert.equal(f({ payments: [{ status: 'rejected' }, { status: 'pending' }] }).pago, 'pending');
+  assert.equal(f({ payments: [] }).pago, null);
+  assert.equal(f({ shipping: { id: 1, status: 'shipped' } }).envio, 'shipped');
+  assert.equal(f({ tags: ['delivered'] }).envio, 'delivered');
+  assert.equal(f({ tags: ['no_shipping'] }).envio, 'no_shipping');
+  assert.equal(f({ tags: [] }).envio, null);
+  assert.equal(f({ buyer: { nickname: 'APODO' } }).comprador, 'APODO');
+  assert.equal(f({ buyer: undefined }).comprador, '');
+  assert.equal(f({ total_amount: undefined }).total, null);
+});
+
+await testA('/api/ventas/<pack>/mensajes: nunca marca como leído, solo lee, en orden y sin ids de quien compró', async () => {
+  const charla = [mensajeML(3, 777001, 'tercero', { message_attachments: [{}] }), mensajeML(1, 777001, 'primero'),
+    mensajeML(2, 1, { plain: 'segundo' }, { message_moderation: { status: 'rejected' } })];
+  await conVentas({ charlas: { 2000000099999: charla } }, async ({ llamar, kv, registrado }) => {
+    const antes = todoElKV(kv);
+    const r = await llamar('/api/ventas/2000000099999/mensajes');
+    assert.equal(r.status, 200, r.error);
+    assert.deepEqual(r.pedidos, ['GET /messages/packs/2000000099999/sellers/1?tag=post_sale&mark_as_read=false&limit=50&offset=0']);
+    assert.deepEqual(r.mensajes.map(m => [m.texto, m.mio, m.adjuntos, m.moderado]), [['primero', false, 0, false], ['segundo', true, 0, true], ['tercero', false, 1, false]]);
+    assert.deepEqual([r.bloqueo, r.incompleto, r.cache], [null, false, 'no-store']);
+    assert.ok(!JSON.stringify(r.mensajes).includes('777001'));
+    assert.equal(todoElKV(kv), antes, 'leer no escribe nada');
+    assert.deepEqual(registrado, []);
+  });
+});
+
+await testA('/api/ventas/<pack>/mensajes: junta las páginas, todas sin marcar leído, con tope; avisa la conversación bloqueada', async () => {
+  const muchos = n => Array.from({ length: n }, (_, i) => mensajeML(i, 777001, `t${i}`));
+  await conVentas({ charlas: { 5: muchos(120), 6: muchos(900) } }, async ({ llamar }) => {
+    const r = await llamar('/api/ventas/5/mensajes');
+    assert.deepEqual([r.mensajes.length, r.pedidos.length, r.incompleto], [120, 3, false]);
+    const g = await llamar('/api/ventas/6/mensajes');
+    assert.deepEqual([g.mensajes.length, g.pedidos.length, g.incompleto], [300, 6, true]);
+    assert.ok([...r.pedidos, ...g.pedidos].every(p => p.startsWith('GET ') && p.includes('mark_as_read=false') && p.includes('tag=post_sale')));
+  });
+  await conVentas({ responder: () => ({ status: 200, cuerpo: { messages: [], conversation_status: { status: 'blocked', substatus: 'blocked_by_time' } } }) }, async ({ llamar }) => {
+    assert.equal((await llamar('/api/ventas/5/mensajes')).bloqueo, 'blocked_by_time');
+  });
+});
+
+await testA('ventas: errores claros (permiso, ML caído, respuesta rara, sin cuenta) sin detalle ni datos en el log', async () => {
+  const casos = [
+    ['/api/ventas', PA, 403, /leer las ventas.*Venta y envíos de un producto.*Volver a conectar/],
+    ['/api/ventas/5/mensajes', PA, 403, /leer los mensajes.*Comunicaciones pre y post venta/],
+    ['/api/ventas', { status: 500, cuerpo: { message: 'boom Zulma 777001' } }, 500, /boom/],
+    ['/api/ventas/5/mensajes', { status: 403, cuerpo: { message: 'not your pack Zulma' } }, 403, /not your pack/],
+    ['/api/ventas', { status: 200, cuerpo: { cualquiera: 1 } }, 502, /no es la lista de ventas/],
+    ['/api/ventas/5/mensajes', { status: 200, cuerpo: {} }, 502, /no es la conversación/]
+  ];
+  for (const [ruta, respuesta, status, mensaje] of casos) {
+    await conVentas({ responder: () => respuesta }, async ({ llamar, registrado }) => {
+      const r = await llamar(ruta);
+      assert.equal(r.status, status, ruta);
+      assert.match(r.error, mensaje);
+      assert.equal(r.detalle, null);
+      assert.deepEqual(registrado, [`/api/ventas ${status}`]);
+    });
+  }
+  await conVentas({ sinToken: true }, async ({ llamar }) => {
+    for (const [ruta, cuerpo] of [['/api/ventas'], ['/api/ventas/5/mensajes'], ['/api/ventas/5/mensaje', { texto: 'hola' }]]) {
+      const r = await llamar(ruta, cuerpo);
+      assert.deepEqual([r.status, r.pedidos], [409, []], ruta);
+    }
+  });
+});
+
+await testA('enviar mensaje: valida vacío y largo antes de pedirle nada a MercadoLibre; sin clave no hay envío', async () => {
+  await conVentas({ ordenes: [orden(1)] }, async ({ llamar, enviados }) => {
+    const ruta = '/api/ventas/2000000000001/mensaje';
+    for (const [texto, mensaje] of [['', /Escribí/], ['  \n ', /Escribí/], [undefined, /Escribí/], [5, /Escribí/], ['a'.repeat(351), /351 caracteres.*350/]]) {
+      const r = await llamar(ruta, { texto });
+      assert.deepEqual([r.status, r.pedidos], [400, []], String(texto).slice(0, 10));
+      assert.match(r.error, mensaje);
+    }
+    assert.equal((await llamar(ruta, { texto: 'hola' }, 'POST', 'otra')).status, 401);
+    assert.equal((await llamar(ruta)).status, 405, 'con GET no se envía');
+    assert.equal((await llamar('/api/ventas/abc/mensaje', { texto: 'hola' })).status, 404);
+    assert.equal(enviados.length, 0);
+    assert.equal((await llamar(ruta, { texto: 'a'.repeat(350) })).status, 200);
+    assert.equal(enviados.length, 1);
+  });
+});
+
+await testA('enviar mensaje: un solo POST, a quien dice MercadoLibre (no la app), en el pack de la venta y sin guardar nada', async () => {
+  await conVentas({ ordenes: [orden(1, { pack_id: 2000000099999 }), orden(2)] }, async ({ llamar, kv, enviados, registrado }) => {
+    const antes = todoElKV(kv);
+    const r = await llamar('/api/ventas/2000000000001/mensaje', { texto: '  Hola.\r\nTe espero.  ', to: { user_id: '5' }, comprador: '5' });
+    assert.deepEqual([r.status, r.ok], [200, true]);
+    assert.deepEqual(r.pedidos, ['GET /orders/2000000000001', 'POST /messages/packs/2000000099999/sellers/1?tag=post_sale']);
+    assert.deepEqual(enviados[0].cuerpo, { from: { user_id: '1' }, to: { user_id: '777001' }, text: 'Hola.\nTe espero.' });
+    await llamar('/api/ventas/2000000000002/mensaje', { texto: 'chau' });
+    assert.ok(enviados[1].ruta.startsWith('/messages/packs/2000000000002/'));
+    assert.equal(todoElKV(kv), antes, 'enviar no escribe en el KV');
+    assert.deepEqual(registrado, []);
+  });
+});
+
+await testA('enviar mensaje: nunca reintenta; si no se sabe si salió lo dice; permiso explicado; nada en el log', async () => {
+  const casos = [
+    [{ status: 500, cuerpo: { message: 'Zulma 777001' } }, 502, /No sé si el mensaje llegó/],
+    [{ status: 504, cuerpo: {} }, 502, /No sé si el mensaje llegó/],
+    [{ red: true }, 502, /No sé si el mensaje llegó/],
+    [{ status: 408, cuerpo: {} }, 502, /No sé si el mensaje llegó/],
+    [PA, 403, /enviar mensajes.*Comunicaciones pre y post venta.*Lectura y escritura/],
+    [{ status: 403, cuerpo: { message: 'conversation blocked' } }, 403, /no aceptó el mensaje: conversation blocked/],
+    [{ status: 429, cuerpo: { message: 'too many requests' } }, 429, /no aceptó/],
+    [{ status: 401, cuerpo: {} }, 409, /Volvé a conectar/]
+  ];
+  for (const [respuesta, status, mensaje] of casos) {
+    await conVentas({ ordenes: [orden(1)], responder: p => (p.metodo === 'POST' ? respuesta : null) }, async ({ llamar, kv, enviados, registrado }) => {
+      const antes = todoElKV(kv);
+      const r = await llamar('/api/ventas/2000000000001/mensaje', { texto: 'secreto del mensaje' });
+      assert.equal(r.status, status, JSON.stringify(respuesta));
+      assert.match(r.error, mensaje);
+      assert.equal(enviados.length, 1, 'un intento y nada más');
+      assert.equal(r.detalle, null);
+      assert.equal(todoElKV(kv), antes);
+      assert.deepEqual(registrado, [`/api/ventas ${status}`]);
+    });
+  }
+});
+
+await testA('enviar mensaje: si falla antes (no se lee la venta, es de otra cuenta o no dice quién compró) no sale nada', async () => {
+  const leer = r => p => (p.u.pathname.startsWith('/orders/') ? r : null);
+  const casos = [
+    [leer({ status: 500, cuerpo: {} }), 424, /no salió/],
+    [leer({ red: true }), 424, /no salió/],
+    [leer(PA), 403, /Venta y envíos/],
+    [leer({ status: 404, cuerpo: { message: 'order not found' } }), 404, /order not found/],
+    [leer({ status: 200, cuerpo: orden(1, { seller: { id: 2 } }) }), 403, /no es de tu cuenta/],
+    [leer({ status: 200, cuerpo: orden(1, { buyer: {} }) }), 422, /a quién escribirle/]
+  ];
+  for (const [responder, status, mensaje] of casos) {
+    await conVentas({ responder }, async ({ llamar, enviados }) => {
+      const r = await llamar('/api/ventas/2000000000001/mensaje', { texto: 'hola' });
+      assert.equal(r.status, status, String(mensaje));
+      assert.match(r.error, mensaje);
+      assert.equal(enviados.length, 0);
+    });
+  }
+});
+
+/* ---------- ventas: el código REAL de ventas.js ---------- */
+
+/** El diálogo real con un DOM mínimo. `contestar(ruta, cuerpo)` hace de API (puede devolver una promesa o un Error). */
+function montarVentas(contestar) {
+  const els = new Map();
+  const crear = tag => ({ tag, hijos: [], textContent: '', className: '', hidden: false, disabled: false, replaceChildren(...h) { this.hijos = h; }, append(...h) { this.hijos.push(...h); } });
+  const $ = id => { if (!els.has(id)) els.set(id, Object.assign(crear('x'), { value: '', abierto: false, showModal() { this.abierto = true; }, close() { this.abierto = false; } })); return els.get(id); };
+  const llamadas = [], vistos = [];
+  const d = VentasML.crearVentas({ $, crear, pesos: n => `$${n}`, alVerRegistro: id => vistos.push(id),
+    api: async (ruta, cuerpo) => { llamadas.push({ ruta, cuerpo }); const v = await contestar(ruta, cuerpo); if (v instanceof Error) throw v; return v; } });
+  const posts = () => llamadas.filter(l => l.cuerpo !== undefined);
+  const escribir = t => { $('ventas-texto').value = t; d.escribir(); };
+  const botones = () => $('ventas-lista').hijos.map(li => li.hijos[0]);
+  const aviso = id => $(id).hijos[0]?.textContent || '';
+  return { d, $, llamadas, posts, escribir, botones, aviso, vistos };
+}
+const ventaF = (id, extra = {}) => ({ id, conversacion: `p${id}`, fecha: '2026-11-20T10:00:00.000Z', estado: 'paid', pago: 'approved', envio: null, total: 100, comprador: `Comprador ${id}`,
+  link: `https://www.mercadolibre.com.ar/ventas/${id}/detalle`, productos: [{ titulo: `Cosa ${id}`, variante: '', cantidad: 1, precio: 100, registroId: null }], ...extra });
+const charlaF = (mensajes = [], extra = {}) => ({ mensajes, bloqueo: null, incompleto: false, ...extra });
+const apiVentas = ({ lista = [ventaF('1'), ventaF('2')], charla = () => charlaF(), envio = () => ({ ok: true }) } = {}) => (ruta, cuerpo) => {
+  if (ruta.startsWith('/api/ventas?')) return { ventas: lista, siguiente: null };
+  return ruta.endsWith('/mensajes') ? charla(ruta) : envio(ruta, cuerpo);
+};
+const abierta = async opciones => { const m = montarVentas(apiVentas(opciones)); await m.d.abrir(); await m.botones()[0].onclick(); return m; };
+const errorHTTP = (mensaje, status) => Object.assign(new Error(mensaje), { status });
+
+await testA('ventas (diálogo): lista, "Ver más" sin repetir, abrir una venta lee sus mensajes y enlaza a ML y a la app', async () => {
+  const conRegistro = ventaF('2', { productos: [{ titulo: 'Zapas', variante: 'Talle: 40', cantidad: 2, precio: 50, registroId: 'reg-2' }, { titulo: 'Otra', variante: '', cantidad: 1, precio: 1, registroId: null }] });
+  const m = montarVentas((ruta) => (ruta === '/api/ventas?desde=0' ? { ventas: [ventaF('1'), conRegistro], siguiente: 20 }
+    : ruta === '/api/ventas?desde=20' ? { ventas: [conRegistro, ventaF('3')], siguiente: null }
+      : charlaF([{ id: 'a', mio: false, texto: '<b>hola</b>', fecha: null, adjuntos: 1, moderado: false }, { id: 'b', mio: true, texto: 'chau', fecha: null, adjuntos: 0, moderado: false }])));
+  await m.d.abrir();
+  assert.equal(m.$('ventas').abierto, true);
+  assert.equal(m.botones().length, 2);
+  assert.equal(m.$('ventas-mas').hidden, false);
+  assert.match(m.botones()[1].hijos[0].textContent, /Zapas · Talle: 40 · 2 u\. \(y 1 más\)/);
+  assert.match(m.botones()[0].hijos[1].textContent, /\$100 · Pago acreditado/);
+  assert.equal(m.botones()[0].hijos[2].textContent, 'Compró: Comprador 1');
+  await m.d.verMas();
+  assert.equal(m.botones().length, 3, 'la repetida no se suma');
+  assert.equal(m.$('ventas-mas').hidden, true);
+  await m.botones()[1].onclick();
+  assert.equal(m.llamadas.at(-1).ruta, '/api/ventas/p2/mensajes');
+  assert.deepEqual([m.$('ventas-lista-caja').hidden, m.$('ventas-detalle').hidden, m.$('ventas-ver').href, m.$('ventas-registro').hidden],
+    [true, false, 'https://www.mercadolibre.com.ar/ventas/2/detalle', false]);
+  const [uno, dos] = m.$('ventas-mensajes').hijos;
+  assert.deepEqual([uno.className, uno.hijos[1].textContent, uno.hijos[2].textContent], ['', '<b>hola</b>', 'Tiene un archivo adjunto: miralo en MercadoLibre.']);
+  assert.equal(dos.className, 'mio');
+  m.d.verRegistro();
+  assert.deepEqual([m.vistos, m.$('ventas').abierto], [['reg-2'], false]);
+  assert.equal(m.posts().length, 0);
+});
+
+await testA('ventas (diálogo): sin ventas, y errores de ML con Reintentar (lista y mensajes)', async () => {
+  const vacio = montarVentas(apiVentas({ lista: [] }));
+  await vacio.d.abrir();
+  assert.match(vacio.$('ventas-estado').textContent, /Todavía no hay ventas/);
+  assert.equal(vacio.$('ventas-aviso').hidden, true);
+
+  let veces = 0, lecturas = 0;
+  const m = montarVentas(ruta => {
+    if (ruta.startsWith('/api/ventas?')) return veces++ ? { ventas: [ventaF('1')], siguiente: null } : errorHTTP('se cayó ML', 500);
+    return lecturas++ ? charlaF() : errorHTTP('sin permiso', 403);
+  });
+  await m.d.abrir();
+  assert.match(m.aviso('ventas-aviso'), /No se pudieron traer las ventas: se cayó ML/);
+  assert.equal(m.$('ventas-estado').textContent, '', 'no dice que no hay ventas');
+  assert.equal(m.$('ventas-mas').textContent, 'Reintentar');
+  await m.d.verMas();
+  assert.equal(m.llamadas.at(-1).ruta, '/api/ventas?desde=0');
+  assert.deepEqual([m.botones().length, m.$('ventas-aviso').hidden], [1, true]);
+  await m.botones()[0].onclick();
+  assert.match(m.aviso('ventas-mensajes-aviso'), /No se pudieron leer los mensajes: sin permiso/);
+  assert.equal(m.$('ventas-mensajes-actualizar').textContent, 'Reintentar');
+  m.escribir('hola');
+  m.d.revisar();
+  await m.d.enviar();
+  assert.deepEqual([m.$('ventas-revisar').disabled, m.$('ventas-confirmar').hidden, m.posts().length], [true, true, 0], 'sin ver la conversación no se escribe');
+  await m.d.actualizarMensajes();
+  assert.deepEqual([m.$('ventas-mensajes-aviso').hidden, m.$('ventas-revisar').disabled], [true, false]);
+  assert.match(m.$('ventas-mensajes-estado').textContent, /Todavía no hay mensajes/);
+});
+
+await testA('ventas (diálogo): no se envía sin confirmar; se muestra el texto exacto y se manda ese', async () => {
+  const m = await abierta();
+  m.escribir('  Hola, mañana lo tenés.  ');
+  assert.equal(m.$('ventas-contador').textContent, '22 / 350');
+  await m.d.enviar();
+  assert.equal(m.posts().length, 0, 'sin revisar no hay envío');
+  m.d.revisar();
+  assert.deepEqual([m.posts().length, m.$('ventas-confirmar').hidden, m.$('ventas-responder').hidden], [0, false, true]);
+  assert.equal(m.$('ventas-confirmar-texto').textContent, 'Hola, mañana lo tenés.');
+  assert.match(m.$('ventas-confirmar-para').textContent, /Comprador 1/);
+  m.d.editar();
+  await m.d.enviar();
+  assert.deepEqual([m.posts().length, m.$('ventas-confirmar').hidden, m.$('ventas-texto').value], [0, true, '  Hola, mañana lo tenés.  ']);
+  m.d.revisar();
+  let frenado = false;
+  m.d.alCancelar({ preventDefault: () => { frenado = true; } });   // Esc con la confirmación a la vista
+  await m.d.enviar();
+  assert.deepEqual([frenado, m.posts().length], [true, 0]);
+  m.d.revisar();
+  m.$('ventas-texto').value = 'otra cosa';
+  await m.d.enviar();
+  assert.deepEqual(m.posts(), [{ ruta: '/api/ventas/1/mensaje', cuerpo: { texto: 'Hola, mañana lo tenés.' } }]);
+  assert.equal(m.aviso('ventas-envio-aviso'), 'Mensaje enviado.');
+  assert.equal(m.$('ventas-texto').value, '');
+  assert.equal(m.llamadas.at(-1).ruta, '/api/ventas/p1/mensajes', 'relee la conversación');
+});
+
+await testA('ventas (diálogo): vacío, demasiado largo o conversación cerrada no llegan a la confirmación', async () => {
+  const m = await abierta();
+  for (const t of ['', '   ', 'a'.repeat(351)]) {
+    m.escribir(t);
+    assert.equal(m.$('ventas-revisar').disabled, true);
+    m.d.revisar();
+    await m.d.enviar();
+    assert.equal(m.$('ventas-confirmar').hidden, true);
+  }
+  assert.equal(m.$('ventas-contador').className, 'ayuda pasado');
+  m.escribir('a'.repeat(350));
+  assert.equal(m.$('ventas-revisar').disabled, false);
+  const c = await abierta({ charla: () => charlaF([], { bloqueo: 'blocked_by_time' }) });
+  c.escribir('hola');
+  c.d.revisar();
+  await c.d.enviar();
+  assert.deepEqual([c.$('ventas-responder').hidden, c.$('ventas-confirmar').hidden, c.posts().length, m.posts().length], [true, true, 0, 0]);
+  assert.match(c.$('ventas-mensajes-estado').textContent, /pasó el plazo/);
+});
+
+await testA('ventas (diálogo): sin doble envío, y mientras envía no se cierra ni se cambia de venta', async () => {
+  let soltar;
+  const m = await abierta({ envio: () => new Promise(r => { soltar = r; }) });
+  m.escribir('hola');
+  m.d.revisar();
+  const envio = m.d.enviar();
+  await tick();
+  m.d.enviar();
+  m.d.revisar();
+  m.d.enviar();
+  m.d.volver();
+  m.d.cerrar();
+  m.botones()[1]?.onclick();
+  let frenado = false;
+  m.d.alCancelar({ preventDefault: () => { frenado = true; } });
+  m.d.abrir();
+  assert.deepEqual([m.posts().length, m.$('ventas').abierto, m.$('ventas-detalle').hidden, frenado, m.$('ventas-revisar').disabled, m.$('ventas-texto').disabled], [1, true, false, true, true, true]);
+  assert.equal(m.llamadas.length, 3, 'ni siquiera se pidió otra cosa');
+  soltar({ ok: true });
+  await envio;
+  await m.d.enviar();
+  assert.equal(m.posts().length, 1);
+  assert.equal(m.$('ventas-texto').disabled, false);
+});
+
+await testA('ventas (diálogo): la confirmación es de UNA venta; cambiar o cerrar la anula y el borrador queda en la suya', async () => {
+  const m = await abierta();
+  m.escribir('para la uno');
+  m.d.revisar();
+  m.d.volver();
+  await m.d.enviar();
+  await m.botones()[1].onclick();
+  await m.d.enviar();
+  assert.equal(m.$('ventas-texto').value, '');
+  m.d.volver();
+  await m.botones()[0].onclick();
+  assert.equal(m.$('ventas-texto').value, 'para la uno');
+  assert.equal(m.$('ventas-confirmar').hidden, true);
+  m.d.revisar();
+  m.d.cerrar();
+  await m.d.enviar();
+  await m.d.abrir();
+  await m.d.enviar();
+  assert.equal(m.posts().length, 0);
+});
+
+await testA('ventas (diálogo): envío dudoso avisa y relee sin reenviar; un rechazo claro muestra el motivo', async () => {
+  for (const falla of [new TypeError('Failed to fetch'), errorHTTP('Error 502', 502)]) {
+    const m = await abierta({ envio: () => falla });
+    m.escribir('hola');
+    m.d.revisar();
+    await m.d.enviar();
+    await m.d.enviar();
+    assert.equal(m.posts().length, 1);
+    assert.match(m.aviso('ventas-envio-aviso'), /No sé si el mensaje llegó/);
+    assert.equal(m.$('ventas-texto').value, 'hola', 'el texto no se pierde');
+    assert.equal(m.llamadas.at(-1).ruta, '/api/ventas/p1/mensajes');
+  }
+  const m = await abierta({ envio: () => errorHTTP('Falta el permiso tal', 403) });
+  m.escribir('hola');
+  m.d.revisar();
+  await m.d.enviar();
+  assert.equal(m.aviso('ventas-envio-aviso'), 'Falta el permiso tal');
+  assert.deepEqual([m.posts().length, m.llamadas.length, m.$('ventas-texto').value], [1, 3, 'hola']);
+});
+
+await testA('ventas (diálogo): una respuesta atrasada no pisa la venta abierta ni una apertura nueva', async () => {
+  let soltar;
+  const m = montarVentas(apiVentas({ charla: ruta => (ruta.includes('p1') ? new Promise(r => { soltar = r; }) : charlaF([{ id: 'b', mio: false, texto: 'de la dos', adjuntos: 0 }])) }));
+  await m.d.abrir();
+  const vieja = m.botones()[0].onclick();
+  await tick();
+  m.d.volver();
+  await m.botones()[1].onclick();
+  soltar(charlaF([{ id: 'a', mio: false, texto: 'de la uno', adjuntos: 0 }]));
+  await vieja;
+  assert.deepEqual(m.$('ventas-mensajes').hijos.map(li => li.hijos[1].textContent), ['de la dos']);
+  let lista;
+  let veces = 0;
+  const n = montarVentas(() => (veces++ ? { ventas: [ventaF('nueva')], siguiente: null } : new Promise(r => { lista = r; })));
+  const primera = n.d.abrir();
+  n.d.cerrar();
+  await n.d.abrir();
+  lista({ ventas: [ventaF('vieja')], siguiente: null });
+  await primera;
+  assert.equal(n.botones().length, 1);
+  assert.match(n.botones()[0].hijos[0].textContent, /nueva/);
+});
+
+await testA('ventas (demo): listas, mensajes y envío con datos inventados; las fallas simuladas', async () => {
+  const demo = VentasML.crearDemo({ registros: () => ['reg-demo'] });
+  const una = await demo('/api/ventas?desde=0');
+  assert.equal(una.ventas[0].productos[0].registroId, 'reg-demo');
+  const dos = await demo(`/api/ventas?desde=${una.siguiente}`);
+  assert.deepEqual([una.ventas.length, dos.ventas.length, dos.siguiente], [3, 1, null]);
+  const ruta = `/api/ventas/${una.ventas[1].conversacion}/mensaje`;
+  assert.equal((await demo(`${ruta}s`)).mensajes.length, 0);
+  await demo(ruta, { texto: 'hola' });
+  assert.deepEqual((await demo(`${ruta}s`)).mensajes.map(m => [m.texto, m.mio]), [['hola', true]]);
+  assert.ok((await demo(`/api/ventas/${dos.ventas[0].conversacion}/mensajes`)).bloqueo);
+  await assert.rejects(demo(ruta, { texto: ' ' }), /Escribí/);
+  for (const [falla, args] of [['ventas', ['/api/ventas?desde=0']], ['mensajes', [`${ruta}s`]], ['enviar', [ruta, { texto: 'a' }]]]) {
+    await assert.rejects(VentasML.crearDemo({ fallas: new Set([falla]) })(...args), /Falla simulada/);
+  }
+});
+
+test('ventas: el Worker y la app aceptan el mismo largo; los datos de compradores no se guardan ni se interpretan como HTML', () => {
+  assert.equal(VentasML.MAX_MENSAJE, MAX_MENSAJE);
+  assert.equal(MAX_MENSAJE, 350);
+  const front = readFileSync(new URL('../ventas.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(front, /localStorage\b[.(\[]|sessionStorage|indexedDB|innerHTML|\bdocument\b|\bfetch\(|\bcaches\./);
+  const bloque = readFileSync(new URL('./worker.js', import.meta.url), 'utf8').split('/* ---------- ventas y mensajes de post-venta')[1].split('/* ---------- entrada')[0];
+  assert.doesNotMatch(bloque, /KV\.(put|delete)/);
+  assert.equal(bloque.match(/metodo: 'POST'/g).length, 1, 'un solo envío en todo el bloque');
+});
+
+test('ventas está cableado: index.html, app.js y sw.js', () => {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const sw = readFileSync(new URL('../sw.js', import.meta.url), 'utf8');
+  const fuente = readFileSync(new URL('../ventas.js', import.meta.url), 'utf8');
+  const usados = [...new Set([...fuente.matchAll(/(?:\$|avisar)\('(ventas[\w-]*)'/g)].map(m => m[1]))];
+  assert.ok(usados.length >= 20);
+  for (const id of [...usados, 'ventas-abrir']) assert.equal(html.split(`id="${id}"`).length, 2, `id ${id} una sola vez`);
+  assert.ok(html.indexOf('src="ventas.js') > 0 && html.indexOf('src="ventas.js') < html.indexOf('src="app.js'));
+  assert.ok(sw.includes("'ventas.js?v=1'"));
+  for (const [id, evento, fn] of [['ventas-mas', 'click', 'verMas'], ['ventas-volver', 'click', 'volver'], ['ventas-registro', 'click', 'verRegistro'], ['ventas-mensajes-actualizar', 'click', 'actualizarMensajes'],
+    ['ventas-texto', 'input', 'escribir'], ['ventas-revisar', 'click', 'revisar'], ['ventas-editar', 'click', 'editar'], ['ventas-enviar', 'click', 'enviar'], ['ventas-cerrar', 'click', 'cerrar'], ['ventas', 'cancel', 'alCancelar']]) {
+    assert.ok(fuenteApp.includes(`$('${id}').addEventListener('${evento}', ventasML.${fn});`), id);
+  }
+  assert.match(fuenteApp, /if \(ruta\.startsWith\('\/api\/ventas'\)\) return demoVentas\(ruta, cuerpo\);/);
+  assert.equal(fuenteApp.match(/ventasML\.enviar/g).length, 1);
 });
 
 console.log(`\n${n} tests en verde`);

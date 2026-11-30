@@ -1067,6 +1067,7 @@ function dibujarPrecio(pr) {
   estado.rango = pr;
   $('precio-fuente').textContent = pr.fuente === 'mercadolibre'
     ? `Mediana de ${pr.muestras} publicaciones parecidas en MercadoLibre.`
+    : pr.fuente === 'importada' ? 'El precio que tenía en MercadoLibre cuando la importaste.'
     : 'Estimado por la IA a partir de las fotos. Conviene comparar con publicaciones parecidas.';
   const botones = { min: `Mínimo ${pesos(pr.min)}`, sugerido: `Sugerido ${pesos(pr.valor)}`, max: `Máximo ${pesos(pr.max)}` };
   for (const b of document.querySelectorAll('.rango-btn')) b.textContent = botones[b.dataset.precio];
@@ -1524,7 +1525,7 @@ const CONFIANZA = { alta: { pct: 90, txt: 'Alta' }, media: { pct: 60, txt: 'Medi
 
 function dibujarIA(id) {
   $('ia-producto').textContent = id.producto || '';
-  const c = CONFIANZA[id.confianza] || CONFIANZA.media;
+  const c = id.importada ? { pct: 0, txt: 'Sin análisis' } : CONFIANZA[id.confianza] || CONFIANZA.media;
   $('confianza-valor').textContent = c.txt;
   $('confianza-relleno').style.width = `${c.pct}%`;
   $('confianza-relleno').className = `nivel-${id.confianza || 'media'}`;
@@ -2184,16 +2185,23 @@ async function hacerOtraIgual(id, { precio = 0 } = {}) {
     if (!reg.analisis) throw new Error('Ese registro no tiene análisis.');
     const nuevo = nuevoId();
     // `precio`: el último que tuvo en MercadoLibre (al republicar una cerrada); si no viene, el del borrador.
-    const publicacion = precio > 0 && reg.publicacion ? { ...reg.publicacion, precio: Math.round(precio) } : reg.publicacion;
+    const conPrecio = precio > 0 && reg.publicacion ? { ...reg.publicacion, precio: Math.round(precio) } : reg.publicacion;
+    // Las importadas de MercadoLibre traen las fotos como direcciones: se bajan acá para poder subirlas de nuevo.
+    const copia = await ImportarML.copiarFotos(reg.fotos, conPrecio, bajarFoto);
+    const portada = copia.bajadas && copia.fotos[0]
+      ? await escalar(copia.fotos[0].dataUrl, LADO_THUMB, 0.7).then(m => m.dataUrl).catch(() => reg.thumb)
+      : reg.thumb;
     await api(`/api/registros/${nuevo}`, {
-      fotos: (reg.fotos || []).map(f => ({ dataUrl: f.dataUrl })),
-      thumb: reg.thumb,
+      fotos: copia.fotos,
+      thumb: portada,
       analisis: reg.analisis,
-      publicacion,
+      publicacion: copia.publicacion,
       estado: 'borrador'
     }, 'PUT');
     await abrirRegistro(nuevo);
-    toast('Listo: es un borrador nuevo, el original no se toca.');
+    toast(copia.perdidas
+      ? `Es un borrador nuevo, pero no pude traer ${copia.perdidas === 1 ? 'una foto' : `${copia.perdidas} fotos`} de MercadoLibre: agregalas a mano.`
+      : 'Listo: es un borrador nuevo, el original no se toca.');
   } catch (e) {
     toast(`No se pudo copiar: ${e.message}`);
   } finally {
@@ -2201,6 +2209,31 @@ async function hacerOtraIgual(id, { precio = 0 } = {}) {
   }
 }
 $('otra-igual').addEventListener('click', () => hacerOtraIgual(estado.registroId));
+
+/** Una foto de MercadoLibre → data URL del tamaño que usa la app. */
+async function bajarFoto(url) {
+  const res = await fetch(url, { cache: 'reload' });   // sin la copia que dejó el <img>, que puede no servir para leerla
+  if (!res.ok) throw new Error(`La foto contestó ${res.status}`);
+  const local = URL.createObjectURL(await res.blob());
+  try { return (await escalar(local, LADO_FOTO, 0.85)).dataUrl; }
+  finally { URL.revokeObjectURL(local); }
+}
+
+/* ---------- importar de MercadoLibre (el diálogo está en importar.js) ---------- */
+
+const importador = ImportarML.crearImportador({
+  $, api: (...a) => api(...a), toast, pesos, ESTADOS, crear: etiqueta => document.createElement(etiqueta),
+  alImportar: () => cargarHistorial({ forzar: true })
+});
+$('importml-abrir').addEventListener('click', () => {
+  if (!clave() && !DEMO) { abrirConfig(); return; }
+  importador.abrir();
+});
+$('importml-mas').addEventListener('click', importador.verMas);
+$('importml-todas').addEventListener('change', importador.elegirTodas);
+$('importml-si').addEventListener('click', importador.confirmar);
+$('importml-cerrar').addEventListener('click', importador.cerrar);
+$('importml').addEventListener('cancel', importador.alCancelar);
 
 $('refrescar-historial').addEventListener('click', () => cargarHistorial({ forzar: true }));
 
@@ -2757,6 +2790,55 @@ function demoExtra(regs, nuevo) {
   } catch { return { preguntas: [], acciones: {} }; }
 }
 
+/* Lo que "tiene" la cuenta del demo y no se hizo con la app: dos tandas, una familia de talles, una pausada,
+   una vendida y una que falla al importar. */
+const demoDibujo = color => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96"><rect width="96" height="96" fill="${color}"/></svg>`)}`;
+const demoPublicacion = (id, titulo, precio, estado, color, extra = {}) => ({ id, titulo, precio, estado, miniatura: demoDibujo(color),
+  permalink: `https://www.mercadolibre.com.ar/${id}`, familia: null, talle: null, color: null, ...extra });
+const DEMO_ML = [
+  [demoPublicacion('MLA900000001', 'Bicicleta Rodado 29 con Cambios', 210000, 'activa', '#3483fa'),
+    demoPublicacion('MLA900000002', 'Zapatillas Urbanas de Cuero', 38000, 'activa', '#00a650', { familia: 'demo|zapatillas', talle: '40' }),
+    demoPublicacion('MLA900000003', 'Zapatillas Urbanas de Cuero', 39000, 'activa', '#00a650', { familia: 'demo|zapatillas', talle: '41' }),
+    demoPublicacion('MLA900000004', 'Cafetera Express de 15 Bares', 95000, 'pausada', '#ff7733')],
+  [demoPublicacion('MLA900000005', 'Monitor 24 Pulgadas Full HD', 120000, 'vendida', '#666666'),
+    demoPublicacion('MLA900000099', 'Silla de Escritorio (esta falla en el demo)', 45000, 'activa', '#f23d4f')]
+];
+const demoIdsDe = regs => new Set(Object.values(regs).flatMap(r => [r.ml?.id, ...(r.ml?.items || []).map(i => i.id)]));
+
+/** Las dos rutas de importar, en el demo: leen DEMO_ML y escriben en los registros de mentira. */
+function demoImportar(ruta, cuerpo, regs, extra) {
+  const ya = demoIdsDe(regs);
+  if (ruta.startsWith('/api/importables')) {
+    if (FALLAS.has('importables')) throw new Error('Falla simulada del demo');
+    const desde = Number(new URLSearchParams(ruta.split('?')[1]).get('desde')) || 0;
+    const n = desde ? 1 : 0;
+    return { publicaciones: DEMO_ML[n].filter(p => !ya.has(p.id)), siguiente: n ? null : 40, tope: false, fallaron: [] };
+  }
+  const res = { importadas: [], yaEstaban: cuerpo.ids.filter(id => ya.has(id)), fallaron: [], pendientes: [], sinDescripcion: [] };
+  const elegidas = DEMO_ML.flat().filter(p => cuerpo.ids.includes(p.id) && !ya.has(p.id));
+  res.fallaron = elegidas.filter(p => p.id === 'MLA900000099').map(p => ({ id: p.id, error: 'MercadoLibre no la devolvió (demo).' }));
+  const buenas = elegidas.filter(p => p.id !== 'MLA900000099');
+  for (const grupo of ImportarML.agruparImportables(buenas)) {
+    const items = buenas.filter(p => grupo.ids.includes(p.id));
+    const p = items[0];
+    const atributos = items.some(i => i.talle) ? [{ id: 'SIZE', nombre: 'Talle', tipo: 'string', requerido: false, unidades: [], opciones: [], valor: p.talle }] : [];
+    const categoria = { id: 'MLA5232', nombre: 'Categoría de muestra', maxTitulo: 60, pideGtin: false, atributos, tiposPublicacion: [{ id: 'gold_special', nombre: 'Clásica' }] };
+    const comun = { titulo: p.titulo, condicion: 'usado', precio: p.precio, descripcion: 'Descripción que estaba en MercadoLibre (demo).', tipoPublicacion: 'gold_special', categoria: categoria.id, garantia: 'Sin garantía', envio: 'retiro' };
+    const id = `ml-${p.id}`;
+    const ahora = new Date().toISOString();
+    regs[id] = { id, creado: ahora, actualizado: ahora, estado: 'publicada', thumb: p.miniatura, fotos: [{ dataUrl: p.miniatura }],
+      analisis: { origen: 'importada', identificacion: { importada: true, producto: p.titulo, condicion: 'usado', advertencias: [] }, categorias: [categoria], categoria, atributos,
+        precio: { valor: p.precio, fuente: 'importada', min: p.precio, max: p.precio }, propuesta: comun },
+      publicacion: { ...comun, cantidad: 1, talles: items.length > 1 ? items.map(i => ({ talle: i.talle, cantidad: 1 })) : [], atributos, categoriaDatos: categoria },
+      ml: { id: p.id, permalink: p.permalink, ...(items.length > 1 ? { items: items.map(i => ({ talle: i.talle, color: i.color, id: i.id, permalink: i.permalink })) } : {}) } };
+    extra.acciones[p.id] = { ...(extra.acciones[p.id] || {}), estado: p.estado };
+    res.importadas.push({ id, titulo: p.titulo, ids: grupo.ids });
+  }
+  demoRegs(regs);
+  demoExtra(regs, extra);
+  return res;
+}
+
 async function apiDemo(ruta, cuerpo, metodo) {
   await new Promise(r => setTimeout(r, 400));
   const nombre = metodo === 'PUT' ? 'guardar' : ruta.split('/')[2];
@@ -2858,6 +2940,7 @@ async function apiDemo(ruta, cuerpo, metodo) {
 
   const regs = demoRegs();
   const extra = demoExtra(regs);
+  if (ruta.startsWith('/api/importa')) return demoImportar(ruta, cuerpo, regs, extra);
   if (ruta.startsWith('/api/seguimiento')) {
     const pubs = Object.values(regs).filter(r => r.estado === 'publicada');
     return { consultado: new Date().toISOString(), registros: Object.fromEntries(pubs.map((r, i) => {

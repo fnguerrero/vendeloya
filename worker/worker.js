@@ -23,6 +23,8 @@
      POST /api/preguntas/<id>/borrador    Claude propone una respuesta (no la envía)
      POST /api/preguntas/<id>/responder   envía la respuesta a MercadoLibre
      POST /api/publicaciones/<mlId>       precio | pausar | reactivar | vendida
+     GET  /api/importables?desde=N        publicaciones de la cuenta que no están en el historial (paginado)
+     POST /api/importar                   las suma al historial (en MercadoLibre solo lee)
 
    Todo /api/* pide el header x-clave = APP_SECRET. El Origin solo no
    alcanza: cualquiera lo falsifica con curl, y esta app publica en la
@@ -31,9 +33,13 @@
 
 import { identificar, completarAtributos, responderPregunta as borradorConIA } from './ia.js';
 import * as registros from './registros.js';
+import { idItemValido, itemEliminado, fichaImportable, agruparItems, registroImportado } from './importacion.js';
 import { elegirAtributos, armarItem, faltantes, precioDeReferencia, redondearPrecio, erroresML, limpiarDescripcion, aplicarGtin, aplicarDefaults, separarCausas, armarSeguimiento, estadoPublicacion, cambioPublicacion, validarRespuesta, elegirParecidos, leerComisiones, leerVisitas, bloqueoPorPermisos, mensajePermisoPreguntas, paraHuella, marcarValidado, estaValidado, gastarValidacion, CONDICIONES, requisitosDeGuia, armarBusquedaGuia, elegirGuia, filaDeGuia, tallesDeGuia, aplicarGuia, validarDescripcion, limpiarVariantes, conVariante, fotosDeVariante, etiquetaVariante, itemsDeRegistro, juntarSeguimiento, leerCondicionales, atributoParaML } from './logica.js';
 
 const MAX_ITEMS_VISITAS = 30;
+/* Un Worker puede hacer 50 pedidos afuera por invocación (plan gratis). La reserva es para renovar el token y demás. */
+const MAX_SUBPEDIDOS = 50;
+const RESERVA_SUBPEDIDOS = 5;
 
 /** «Talle 40», «Talle 40 · Rojo» o «Color Rojo»: cómo se nombra una variante en los mensajes. */
 const rotuloVariante = v => { const e = etiquetaVariante(v); return e[0].toUpperCase() + e.slice(1); };
@@ -332,6 +338,8 @@ async function seguimiento(env, forzar = false) {
   // (solo códigos y formas, nunca datos de la cuenta) para poder ver qué respondió MercadoLibre.
   const diagnostico = { visitas: { estado: null }, preguntas: { estado: null } };
   const visitas = {};
+  // Con muchas publicaciones (importadas) las visitas se quedan con lo que sobra: las preguntas van sí o sí.
+  let quedanVisitas = MAX_SUBPEDIDOS - RESERVA_SUBPEDIDOS - lotes(ids, 20).length;
   try {
     // Con la cuenta real (12/11/2026) ML contestó 400 "maximum amount of items to query is 1": /visits/items
     // admite UN ítem por llamada. Si falla, se prueba el total de los últimos 90 días de ese ítem.
@@ -342,6 +350,7 @@ async function seguimiento(env, forzar = false) {
       const vias = [['visits/items', `/visits/items?ids=${id1}`],
                     ['visits/time_window', `/items/${id1}/visits/time_window?last=90&unit=day`]];
       for (const [via, ruta] of vias) {
+        if (quedanVisitas-- <= 0) break;
         const { status, datos } = await ml(env, ruta, { tolerar: [400, 403, 404] });
         const leidas = status === 200 ? leerVisitas(datos) : {};
         intentos.push({ via, estado: status, forma: Array.isArray(datos) ? 'lista' : datos === null ? 'vacío' : typeof datos,
@@ -798,6 +807,152 @@ async function publicar(env, cuerpo) {
   return { id: primero.id, permalink: primero.permalink, estado: primero.estado, avisoDescripcion: items.find(i => i.avisoDescripcion)?.avisoDescripcion || null, items, fallaron };
 }
 
+/* ---------- importar de MercadoLibre: contra MercadoLibre solo GET ---------- */
+
+const PAGINA_IMPORTABLES = 40;     // dos multiget de 20 por página de la búsqueda
+const MINIMO_IMPORTABLES = 20;     // si hay tantas para mostrar, no se sigue buscando en este pedido
+const MAX_OFFSET_BUSQUEDA = 1000;  // la búsqueda común de MercadoLibre no pasa de acá
+const MAX_IMPORTAR = 200;          // lo que entra en el historial
+const CAMPOS_IMPORTABLE = 'id,title,family_name,category_id,price,status,sub_status,sold_quantity,thumbnail,secure_thumbnail,permalink,attributes';
+
+async function idDeCuenta(env) {
+  const t = await token(env);
+  if (!t) throw Object.assign(new Error('La cuenta de MercadoLibre no está conectada.'), { status: 409 });
+  return t.user_id || (await usuario(env)).id;
+}
+
+/** Multiget de a 20. Lo que no vino (o la tanda que falló) queda en `fallaron` y el resto sigue. */
+async function traerItems(env, ids, campos) {
+  const items = [];
+  const fallaron = [];
+  for (const lote of lotes(ids, 20)) {
+    try {
+      const { datos } = await ml(env, `/items?ids=${lote.join(',')}${campos ? `&attributes=${campos}` : ''}`);
+      const lista = Array.isArray(datos) ? datos : [];
+      const llegaron = new Map(lista.filter(r => r?.code === 200 && r.body?.id).map(r => [r.body.id, r.body]));
+      lote.forEach((id, i) => {
+        if (llegaron.has(id)) items.push(llegaron.get(id));
+        else fallaron.push({ id, error: lista[i]?.body?.message || `MercadoLibre no la devolvió${lista[i]?.code ? ` (${lista[i].code})` : ''}.` });
+      });
+    } catch (e) {
+      if (e.status === 409) throw e;   // sin token no anda ninguna
+      fallaron.push(...lote.map(id => ({ id, error: e.message })));
+    }
+  }
+  return { items, fallaron };
+}
+
+/**
+ * Las publicaciones de la cuenta que todavía no están en el historial, desde la posición `desde` de la búsqueda.
+ * Recorre páginas hasta juntar algunas o gastar su parte de los pedidos; `siguiente` dice dónde seguir (null = no hay más).
+ */
+async function importables(env, desdeCrudo) {
+  const desde = Math.max(0, Math.floor(Number(desdeCrudo)) || 0);
+  const usuarioId = await idDeCuenta(env);
+  const yaEstan = await registros.idsEnML(env);
+  const publicaciones = [];
+  const fallaron = [];
+  let offset = desde;
+  let siguiente = null;
+  let tope = false;
+  let gastados = 0;
+  while (offset < MAX_OFFSET_BUSQUEDA) {
+    const limite = Math.min(PAGINA_IMPORTABLES, MAX_OFFSET_BUSQUEDA - offset);
+    const { datos } = await ml(env, `/users/${encodeURIComponent(usuarioId)}/items/search?offset=${offset}&limit=${limite}`);
+    if (!Array.isArray(datos?.results)) throw Object.assign(new Error('MercadoLibre contestó algo que no es la lista de publicaciones.'), { status: 502 });
+    const nuevos = datos.results.filter(id => idItemValido(id) && !yaEstan.has(id));
+    const r = await traerItems(env, nuevos, CAMPOS_IMPORTABLE);
+    gastados += 1 + lotes(nuevos, 20).length;
+    publicaciones.push(...r.items.filter(i => !itemEliminado(i)).map(fichaImportable));
+    fallaron.push(...r.fallaron);
+    offset += limite;
+    const total = Number(datos.paging?.total);
+    const hayMas = datos.results.length > 0 && (Number.isFinite(total) ? offset < total : datos.results.length === limite);
+    if (!hayMas) { siguiente = null; break; }
+    if (offset >= MAX_OFFSET_BUSQUEDA) { siguiente = null; tope = true; break; }
+    siguiente = offset;
+    if (publicaciones.length >= MINIMO_IMPORTABLES || gastados >= MAX_SUBPEDIDOS / 2) break;
+  }
+  if (!publicaciones.length && fallaron.length) {
+    throw Object.assign(new Error(`MercadoLibre no devolvió las publicaciones: ${fallaron[0].error}`), { status: 502 });
+  }
+  return { publicaciones, siguiente, tope, fallaron };
+}
+
+/** Nombre, límites y ficha de una categoría. Es un extra: lo que falle queda en null y se importa igual. */
+async function categoriaImportada(env, id) {
+  if (!/^[A-Z]{3}\d+$/.test(id || '')) return {};
+  const [cat, attrs] = await Promise.all([`/categories/${id}`, `/categories/${id}/attributes`]
+    .map(ruta => ml(env, ruta, { conToken: false }).then(r => r.datos).catch(() => null)));
+  return { datos: cat, atributos: Array.isArray(attrs) ? attrs : null };
+}
+
+/**
+ * Suma al historial las publicaciones elegidas: un registro por publicación (o por familia de talles y colores).
+ * Cada registro cuesta pedidos (descripción y categoría): lo que no entra en este pedido vuelve en `pendientes`
+ * y la app lo manda de nuevo. Lo que ya está en el historial no se toca.
+ */
+async function importar(env, cuerpo) {
+  const pedidos = [...new Set((Array.isArray(cuerpo.ids) ? cuerpo.ids : []).map(String))];
+  if (!pedidos.length) throw Object.assign(new Error('Elegí al menos una publicación.'), { status: 400 });
+  if (pedidos.length > MAX_IMPORTAR) throw Object.assign(new Error(`Se importan hasta ${MAX_IMPORTAR} por vez.`), { status: 400 });
+
+  const usuarioId = await idDeCuenta(env);
+  const yaEstan = await registros.idsEnML(env);
+  const yaEstaban = pedidos.filter(id => yaEstan.has(id));
+  const fallaron = pedidos.filter(id => !yaEstan.has(id) && !idItemValido(id)).map(id => ({ id, error: 'Ese id no es de una publicación.' }));
+  const nuevos = pedidos.filter(id => !yaEstan.has(id) && idItemValido(id));
+
+  const traidos = await traerItems(env, nuevos);
+  fallaron.push(...traidos.fallaron);
+  const utiles = traidos.items.filter(item => {
+    const motivo = item.seller_id != null && String(item.seller_id) !== String(usuarioId) ? 'No es de tu cuenta.'
+      : itemEliminado(item) ? 'Está eliminada en MercadoLibre.' : '';
+    if (motivo) fallaron.push({ id: item.id, error: motivo });
+    return !motivo;
+  });
+
+  let quedan = MAX_SUBPEDIDOS - RESERVA_SUBPEDIDOS - lotes(nuevos, 20).length;
+  const libres = await registros.lugar(env);
+  const LLENO = 'El historial está lleno: sacá alguna de la lista y volvé a importar.';
+  const categorias = new Map();
+  const listos = [];
+  const sinDescripcion = [];
+  const pendientes = [];
+  for (const grupo of agruparItems(utiles)) {
+    const ids = grupo.map(i => i.id);
+    const categoriaId = grupo[0].category_id;
+    if (listos.length >= libres) { fallaron.push(...ids.map(id => ({ id, error: LLENO }))); continue; }
+    const costo = categorias.has(categoriaId) ? 1 : 3;
+    if (pendientes.length || costo > quedan) { pendientes.push(...ids); continue; }
+    quedan -= costo;
+    try {
+      if (!categorias.has(categoriaId)) categorias.set(categoriaId, await categoriaImportada(env, categoriaId));
+      let descripcion = null;
+      try { descripcion = (await ml(env, `/items/${ids[0]}/description`)).datos?.plain_text || null; }
+      catch (e) { console.log('descripcion', ids[0], e.message); }
+      const registro = registroImportado(grupo, { descripcion: descripcion || '', categoria: categorias.get(categoriaId) });
+      listos.push({ registro, ids });
+      if (descripcion === null) sinDescripcion.push(registro.id);
+    } catch (e) {
+      fallaron.push(...ids.map(id => ({ id, error: e.message })));
+    }
+  }
+
+  const r = await registros.agregar(env, listos.map(l => l.registro));
+  const importadas = [];
+  for (const { registro, ids } of listos) {
+    if (r.agregados.includes(registro.id)) importadas.push({ id: registro.id, titulo: registro.publicacion.titulo, ids });
+    else if (r.existentes.includes(registro.id)) yaEstaban.push(...ids);
+    else {
+      const error = r.fallaron.find(f => f.id === registro.id)?.error || LLENO;
+      fallaron.push(...ids.map(id => ({ id, error })));
+    }
+  }
+  if (importadas.length) await env.KV.delete('seguimiento');   // que el historial las muestre con su estado ya
+  return { importadas, yaEstaban, fallaron, pendientes, sinDescripcion: sinDescripcion.filter(id => r.agregados.includes(id)) };
+}
+
 /* ---------- entrada ---------- */
 
 export default {
@@ -826,6 +981,7 @@ export default {
       if (request.method === 'GET' && url.pathname === '/api/seguimiento') return json(await seguimiento(env, url.searchParams.has('forzar')), 200, origen);
       if (request.method === 'GET' && url.pathname === '/api/preguntas') return json(await preguntas(env), 200, origen);
       if (request.method === 'GET' && url.pathname === '/api/comision') return json(await comision(env, url.searchParams.get('categoria'), url.searchParams.get('precio')), 200, origen);
+      if (request.method === 'GET' && url.pathname === '/api/importables') return json(await importables(env, url.searchParams.get('desde')), 200, origen);
 
       if (Number(request.headers.get('content-length') || 0) > MAX_CUERPO) return json({ error: 'Las fotos pesan demasiado.' }, 413, origen);
 
@@ -854,7 +1010,7 @@ export default {
       const pub = /^\/api\/publicaciones\/([A-Z]{3}\d{6,})$/.exec(url.pathname);
       if (pub) return json(await cambiarPublicacion(env, pub[1], cuerpo), 200, origen);
 
-      const rutas = { '/api/analizar': analizar, '/api/categoria': cambiarCategoria, '/api/revisar': revisar, '/api/publicar': publicar, '/api/guia-talles': guiaTalles, '/api/condicionales': condicionales };
+      const rutas = { '/api/analizar': analizar, '/api/categoria': cambiarCategoria, '/api/revisar': revisar, '/api/publicar': publicar, '/api/guia-talles': guiaTalles, '/api/condicionales': condicionales, '/api/importar': importar };
       const ruta = rutas[url.pathname];
       if (!ruta) return json({ error: 'No existe.' }, 404, origen);
       return json(await ruta(env, cuerpo), 200, origen);

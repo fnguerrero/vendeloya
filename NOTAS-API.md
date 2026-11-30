@@ -36,6 +36,15 @@ La doc bloquea fetchers con 403; se baja con `curl -A "Mozilla/5.0 ..."`.
 - **Atributos condicionales**: la documentación solo confirma la etiqueta `conditional_required` (y `new_required` para ítems nuevos) en `GET /categories/{id}/attributes`. La app además prueba `POST /categories/{id}/attributes/conditional` con `{ attributes: [{id, value_id?, value_name}] }` y espera algo como `{ required_attributes: [{ id }] }`; **contrato confirmado el 15/11/2026 SIN token** (`tools/sonda-publica.mjs`, respuestas reales en `worker/fixtures/publico-ml.json`): responde 200 con `{ "required_attributes": [{ "id": "GTIN", "name": "Código universal de producto" }], "callbacks": [], "status": 200 }`; con el GTIN ya cargado o sin atributos devuelve `required_attributes: []`. Se mantiene el parser tolerante (`leerCondicionales`) y el apagado automático si da 404/405. Sonda con cuenta (por el Worker, con token): `tools/probar-condicionales.mjs`. **Atributo COLOR** (también público, `GET /categories/{id}/attributes`): existe con 51 valores y tags `required`, `allow_variations` y `defines_picture` en Zapatillas (MLA109027), Remeras (MLA109042) y Botas (MLA414251).
 - **Validador**: `POST /items/validate` con el mismo cuerpo revisa todo **sin publicar**. Es lo que usa el botón "Revisar".
 
+## Importar lo ya publicado (solo GET)
+**Sin validar contra la cuenta real**: solo ML simulado en `worker/test.mjs`. Lo que se da por cierto:
+- `GET /users/{user_id}/items/search?offset=&limit=` devuelve `{ results: [ids], paging: { total } }` con las publicaciones en cualquier estado; `offset` llega hasta 1000 (más allá haría falta `search_type=scan`, que no está hecho).
+- `GET /items?ids=a,b` (hasta 20, con o sin `attributes=`) devuelve `[{ code, body }]` en el orden pedido; el cuerpo trae `seller_id`, `family_name`, `attributes[].value_name`, `pictures[].secure_url`, `shipping`, `sale_terms`.
+- Las borradas vienen con `sub_status: ["deleted"]` y se saltean.
+- `GET /items/{id}/description` devuelve `{ plain_text }`.
+- Talles y colores = mismo `family_name` y categoría, distinto `SIZE`/`COLOR`.
+- Las fotos de `http2.mlstatic.com` se pueden bajar desde el navegador (`Access-Control-Allow-Origin: *`, mirado el 30/11/2026 en una imagen pública de categorías, no en una de publicación).
+
 ## Precio
 - `GET /sites/MLA/search?q=` da **403 sin token** (probado). Falta probarlo con token. Si sigue cerrado, el precio lo estima la IA.
 - `/products/search` también da 403.

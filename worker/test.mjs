@@ -637,7 +637,10 @@ function fakeKV() {
   return { datos, escrituras: [],
     async get(k, tipo) { const v = datos.get(k); return v === undefined ? null : tipo === 'json' ? JSON.parse(v) : v; },
     async put(k, v, opts) { datos.set(k, v); this.escrituras.push({ k, ttl: opts?.expirationTtl }); },
-    async delete(k) { datos.delete(k); } };
+    async delete(k) { datos.delete(k); },
+    // Como el KV real: de a páginas, con cursor (acá de a 2, para que el recorrido se ejercite).
+    async list({ prefix = '', cursor } = {}) { const todas = [...datos.keys()].filter(k => k.startsWith(prefix)).sort(); const desde = Number(cursor) || 0;
+      return { keys: todas.slice(desde, desde + 2).map(name => ({ name })), list_complete: desde + 2 >= todas.length, cursor: String(desde + 2) }; } };
 }
 
 await testA('Worker: /api/publicar solo publica lo que pasó /api/revisar con ese mismo contenido', async () => {
@@ -2781,6 +2784,517 @@ test('acumularLectura: vale con 2 lecturas seguidas iguales y válidas; una inv�
   assert.equal(a(a(null, '96385074', 3), '96385074', 3).listo, '');
   assert.equal(a(a(a(null, '96385074', 3), '96385074', 3), '96385074', 3).listo, '96385074');
   assert.deepEqual(a(undefined, 'xx'), { ultimo: '', veces: 0, listo: '' });
+});
+
+/* ---------- importar de MercadoLibre: el Worker con ML y KV simulados ---------- */
+
+const { agruparItems, registroImportado, fichaImportable } = await import('./importacion.js');
+const { MAX_HISTORIAL } = await import('./logica.js');
+const ImportarML = createRequire(import.meta.url)('../importar.js');
+
+const itemML = (n, extra = {}) => ({
+  id: `MLA${100000000 + n}`, seller_id: 1, title: `Producto ${n}`, category_id: 'MLA5232', price: 1000 + n, available_quantity: 2, sold_quantity: 0,
+  status: 'active', sub_status: [], condition: 'used', listing_type_id: 'gold_special', date_created: '2025-03-04T10:00:00.000Z',
+  permalink: `https://articulo.mercadolibre.com.ar/MLA-${100000000 + n}`, thumbnail: `http://http2.mlstatic.com/D_${n}-I.jpg`,
+  pictures: [{ id: `F${n}`, url: `http://http2.mlstatic.com/D_${n}-O.jpg`, secure_url: `https://http2.mlstatic.com/D_${n}-O.jpg` }],
+  attributes: [{ id: 'BRAND', name: 'Marca', value_name: 'Acme' }], shipping: { mode: 'not_specified', local_pick_up: true }, sale_terms: [], ...extra
+});
+const zapa = (n, talle, extra = {}) => itemML(n, { title: `Zapatillas Acme ${talle}`, family_name: 'Zapatillas Acme', category_id: 'MLA109027',
+  attributes: [{ id: 'BRAND', value_name: 'Acme' }, { id: 'SIZE', name: 'Talle', value_name: String(talle) }], ...extra });
+
+/**
+ * Corre `fn` con el Worker real contra un MercadoLibre de mentira. `items`: lo que tiene la cuenta, en el orden de la búsqueda.
+ * `falla(ruta)` puede devolver { status, cuerpo } para romper un pedido. Cada respuesta trae los pedidos de esa invocación.
+ */
+async function conML({ items = [], falla = () => null, kv = fakeKV(), sinToken = false } = {}, fn) {
+  const { default: worker } = await import('./worker.js');
+  const pedidos = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    const ruta = String(url).replace('https://api.mercadolibre.com', '');
+    pedidos.push(`${init.method || 'GET'} ${ruta}`);
+    const dar = (status, cuerpo) => new Response(JSON.stringify(cuerpo), { status, headers: { 'content-type': 'application/json' } });
+    const rota = falla(ruta);
+    if (rota) return dar(rota.status, rota.cuerpo ?? { message: 'error simulado' });
+    const u = new URL(ruta, 'https://x');
+    if (ruta === '/users/me') return dar(200, { id: 1, nickname: 'prueba', tags: ['user_product_seller'] });
+    if (u.pathname === '/users/1/items/search') {
+      const offset = Number(u.searchParams.get('offset')), limit = Number(u.searchParams.get('limit'));
+      return dar(200, { seller_id: '1', results: items.slice(offset, offset + limit).map(i => i.id), paging: { total: items.length, offset, limit } });
+    }
+    if (u.pathname === '/items' && u.searchParams.has('ids')) {
+      const ids = u.searchParams.get('ids').split(',');
+      if (ids.length > 20) return dar(400, { message: 'maximum 20 ids' });
+      return dar(200, ids.map(id => { const i = items.find(x => x.id === id); return i ? { code: 200, body: i } : { code: 404, body: { message: `Item with id ${id} not found` } }; }));
+    }
+    let m;
+    if ((m = /^\/items\/(MLA\d+)\/description$/.exec(u.pathname))) return dar(200, { plain_text: `Descripción de ${m[1]}` });
+    if ((m = /^\/categories\/(\w+)$/.exec(u.pathname))) return dar(200, { id: m[1], name: 'Cat', path_from_root: [{ name: 'Raíz' }, { name: m[1] }], settings: { max_title_length: 60 } });
+    if (/^\/categories\/\w+\/attributes$/.test(u.pathname)) return dar(200, [
+      { id: 'BRAND', name: 'Marca', value_type: 'string', tags: { required: true } },
+      { id: 'SIZE', name: 'Talle', value_type: 'string', tags: { variation_attribute: true } },
+      { id: 'INTERNO', name: 'Interno', value_type: 'string', tags: { read_only: true } }
+    ]);
+    if (u.pathname === '/my/received_questions/search') return dar(200, { questions: [] });
+    if (u.pathname === '/visits/items') return dar(200, { [u.searchParams.get('ids')]: 3 });
+    return dar(404, { message: `ruta no simulada: ${ruta}` });
+  };
+  try {
+    if (!sinToken) await kv.put('ml:tokens', JSON.stringify({ access_token: 't', refresh_token: 'r', user_id: 1, vence: Date.now() + 3600e3 }));
+    const env = { KV: kv, APP_SECRET: 'secreto' };
+    const llamar = async (ruta, cuerpo, metodo) => {
+      pedidos.length = 0;
+      const r = await worker.fetch(new Request(`https://w.test${ruta}`, { method: metodo || (cuerpo ? 'POST' : 'GET'), body: cuerpo ? JSON.stringify(cuerpo) : undefined,
+        headers: { origin: 'http://localhost:5610', 'x-clave': 'secreto', 'content-type': 'application/json' } }), env);
+      return { status: r.status, ...(await r.json()), pedidos: [...pedidos] };
+    };
+    await fn({ llamar, kv, env });
+  } finally {
+    globalThis.fetch = original;
+  }
+}
+const guardarReg = (llamar, id, ml, estado = 'publicada') => llamar(`/api/registros/${id}`, { publicacion: { titulo: id, precio: 10 }, estado, ...(ml ? { ml } : {}) }, 'PUT');
+const fotoKV = kv => JSON.stringify([...kv.datos].filter(([k]) => k !== 'ml:tokens').sort(([a], [b]) => a.localeCompare(b)));
+const leerKV = (kv, k) => JSON.parse(kv.datos.get(k));
+
+await testA('/api/importables: excluye todo lo que ya está en algún registro (talles, índice viejo, caídos del índice) y las eliminadas; en ML solo lee', async () => {
+  const items = [itemML(1), itemML(2), itemML(3), itemML(4), itemML(5), itemML(6), itemML(7, { status: 'closed', sub_status: ['deleted'] }), itemML(8, { status: 'paused' }), itemML(9)];
+  await conML({ items }, async ({ llamar, kv }) => {
+    await guardarReg(llamar, 'registro-simple', { id: 'MLA100000001' });
+    await guardarReg(llamar, 'registro-talles', { id: 'MLA100000002', items: [{ talle: '40', id: 'MLA100000002' }, { talle: '41', id: 'MLA100000003' }] });
+    // índice viejo: ni mlId ni mlItems anotados
+    await guardarReg(llamar, 'registro-viejo', { id: 'MLA100000004', items: [{ talle: '1', id: 'MLA100000004' }, { talle: '2', id: 'MLA100000005' }] });
+    await kv.put('regs', JSON.stringify(leerKV(kv, 'regs').map(r => { if (r.id !== 'registro-viejo') return r; const { mlId, mlItems, ...viejo } = r; return viejo; })));
+    // caído del índice por el tope, pero guardado (y dos más, para que el listado de KV tenga varias páginas)
+    for (const [id, ml] of [['zz-caido-del-indice', { id: 'MLA100000006' }], ['aa-caido-otro-1', null], ['aa-caido-otro-2', null]]) await kv.put(`reg:${id}`, JSON.stringify({ id, ml }));
+    const r = await llamar('/api/importables');
+    assert.equal(r.status, 200, r.error);
+    assert.deepEqual(r.publicaciones.map(p => p.id), ['MLA100000008', 'MLA100000009']);
+    assert.equal(r.siguiente, null);
+    assert.deepEqual(r.publicaciones[0], { id: 'MLA100000008', titulo: 'Producto 8', precio: 1008, estado: 'pausada', miniatura: 'https://http2.mlstatic.com/D_8-I.jpg',
+      permalink: 'https://articulo.mercadolibre.com.ar/MLA-100000008', familia: null, talle: null, color: null });
+    assert.ok(r.pedidos.every(p => p.startsWith('GET ')), r.pedidos.join('\n'));
+    assert.ok(!r.pedidos.some(p => p.includes('MLA100000003')), 'lo excluido ni se pide');
+  });
+});
+
+await testA('/api/importables: pagina la búsqueda, pide de a 20, no pasa de 50 pedidos y no repite ni saltea', async () => {
+  const items = Array.from({ length: 95 }, (_, i) => itemML(i + 1));
+  await conML({ items }, async ({ llamar }) => {
+    const vistos = [];
+    let desde = 0, vueltas = 0;
+    do {
+      const r = await llamar(`/api/importables?desde=${desde}`);
+      assert.equal(r.status, 200, r.error);
+      assert.ok(r.pedidos.length <= 45, `${r.pedidos.length} pedidos`);
+      for (const p of r.pedidos.filter(p => p.includes('/items?ids='))) assert.ok(/ids=([^&]+)/.exec(p)[1].split(',').length <= 20);
+      vistos.push(...r.publicaciones.map(p => p.id));
+      desde = r.siguiente; vueltas++;
+    } while (desde !== null && vueltas < 10);
+    assert.deepEqual(vistos, items.map(i => i.id));
+    assert.equal(vueltas, 3);
+  });
+  // Casi todo ya está en el historial (una nueva cada 40): un pedido gasta su parte y dice dónde seguir sin haber juntado muchas.
+  const muchas = Array.from({ length: 1000 }, (_, i) => itemML(i + 1));
+  const kv = fakeKV();
+  await kv.put('regs', JSON.stringify([{ id: 'registro-gigante', estado: 'publicada', mlId: muchas[1].id, mlItems: muchas.filter((_, i) => i % 40).map(i => ({ id: i.id })) }]));
+  await conML({ items: muchas, kv }, async ({ llamar }) => {
+    const r = await llamar('/api/importables');
+    assert.ok(r.pedidos.length <= 30, `${r.pedidos.length} pedidos`);
+    assert.equal(r.publicaciones.length, r.siguiente / 40);
+    assert.ok(r.siguiente > 0 && r.siguiente < 1000, String(r.siguiente));
+  });
+  // El tope de la búsqueda común de ML: no se pide más allá de 1000 y se avisa.
+  const demasiadas = Array.from({ length: 1100 }, (_, i) => itemML(i + 1));
+  await conML({ items: demasiadas }, async ({ llamar }) => {
+    const r = await llamar('/api/importables?desde=960');
+    assert.equal(r.publicaciones.length, 40);
+    assert.deepEqual([r.siguiente, r.tope], [null, true]);
+    assert.ok(r.pedidos[0].includes('offset=960&limit=40'), r.pedidos[0]);
+  });
+});
+
+await testA('/api/importables: errores claros (ML contesta error, sin cuenta) y una tanda caída no tapa las demás', async () => {
+  const items = Array.from({ length: 30 }, (_, i) => itemML(i + 1));
+  await conML({ items, falla: r => (r.includes('/items/search') ? { status: 500, cuerpo: { message: 'se cayó la búsqueda' } } : null) }, async ({ llamar }) => {
+    const r = await llamar('/api/importables');
+    assert.equal(r.status, 500);
+    assert.match(r.error, /se cayó la búsqueda/);
+  });
+  await conML({ items, falla: r => (r.includes('/items?ids=MLA100000001,') ? { status: 503 } : null) }, async ({ llamar }) => {
+    const r = await llamar('/api/importables');
+    assert.equal(r.status, 200);
+    assert.equal(r.publicaciones.length, 10, 'la segunda tanda salió');
+    assert.equal(r.fallaron.length, 20);
+  });
+  await conML({ items, falla: r => (r.includes('/items?ids=') ? { status: 503, cuerpo: { message: 'no disponible' } } : null) }, async ({ llamar }) => {
+    const r = await llamar('/api/importables');
+    assert.equal(r.status, 502, 'si no vino ninguna no se puede decir "no hay nada"');
+    assert.match(r.error, /no disponible/);
+  });
+  await conML({ items, sinToken: true }, async ({ llamar }) => {
+    const r = await llamar('/api/importables');
+    assert.equal(r.status, 409);
+    assert.deepEqual(r.pedidos, []);
+  });
+  await conML({ items: [] }, async ({ llamar }) => {
+    const r = await llamar('/api/importables');
+    assert.deepEqual([r.status, r.publicaciones, r.siguiente], [200, [], null]);
+  });
+});
+
+await testA('/api/importar: un registro publicado por publicación, con la forma de la app; historial, seguimiento y copia los entienden', async () => {
+  const simple = itemML(1, { shipping: { mode: 'me2', local_pick_up: true, free_shipping: false }, condition: 'new', listing_type_id: 'gold_pro',
+    sale_terms: [{ id: 'WARRANTY_TYPE', value_name: 'Garantía del vendedor' }],
+    attributes: [{ id: 'BRAND', value_name: 'Acme' }, { id: 'INTERNO', value_name: 'x' }, { id: 'SELLER_PACKAGE_WEIGHT', value_name: '1500 g' }, { id: 'SELLER_PACKAGE_LENGTH', value_name: '40 cm' },
+      { id: 'SELLER_PACKAGE_WIDTH', value_name: '30 cm' }, { id: 'SELLER_PACKAGE_HEIGHT', value_name: '15 cm' }] });
+  const items = [simple, zapa(2, 41), zapa(3, 40, { price: 2000, available_quantity: 5 }), zapa(4, 39, { status: 'closed', available_quantity: 0 })];
+  await conML({ items }, async ({ llamar, kv }) => {
+    await guardarReg(llamar, 'borrador-previo', null, 'borrador');
+    await kv.put('seguimiento', '{"registros":{}}');
+    const r = await llamar('/api/importar', { ids: items.map(i => i.id) });
+    assert.equal(r.status, 200, r.error);
+    assert.ok(r.pedidos.every(p => p.startsWith('GET ')), 'en ML solo se lee');
+    assert.deepEqual(r.importadas.map(i => i.id), ['ml-MLA100000001', 'ml-MLA100000003']);
+    assert.deepEqual([r.fallaron, r.pendientes, r.yaEstaban, r.sinDescripcion], [[], [], [], []]);
+    assert.equal(kv.datos.has('seguimiento'), false, 'se tira el caché');
+
+    const a = leerKV(kv, 'reg:ml-MLA100000001');
+    assert.equal(a.estado, 'publicada');
+    assert.equal(a.creado, '2025-03-04T10:00:00.000Z');
+    assert.equal(a.thumb, 'https://http2.mlstatic.com/D_1-I.jpg');
+    assert.deepEqual(a.fotos, [{ id: 'F1', dataUrl: 'https://http2.mlstatic.com/D_1-O.jpg' }]);
+    assert.deepEqual(a.ml, { id: 'MLA100000001', permalink: simple.permalink });
+    const p = a.publicacion;
+    assert.deepEqual([p.titulo, p.precio, p.cantidad, p.categoria, p.condicion, p.descripcion, p.tipoPublicacion, p.envio, p.retiroTambien, p.garantia, p.garantiaTiempo, p.talles],
+      ['Producto 1', 1001, 2, 'MLA5232', 'nuevo', 'Descripción de MLA100000001', 'gold_pro', 'me2', true, 'Garantía del vendedor', '30 días', []]);
+    assert.deepEqual(p.paquete, { pesoG: '1500', largoCm: '40', anchoCm: '30', altoCm: '15' });
+    assert.equal(p.atributos.find(x => x.id === 'BRAND').valor, 'Acme');
+    assert.ok(!p.atributos.some(x => x.id === 'INTERNO' || x.id.startsWith('SELLER_PACKAGE')), 'ni de solo lectura ni del paquete');
+    assert.equal(p.categoriaDatos.nombre, 'Raíz › MLA5232');
+    assert.equal(a.analisis.categoria.id, 'MLA5232');
+    assert.deepEqual(a.analisis.categorias, [{ id: 'MLA5232', nombre: 'Raíz › MLA5232' }]);
+    assert.equal(a.analisis.propuesta.titulo, 'Producto 1');
+    // lo que se copia con "hacer otra igual" arma un ítem que se puede mandar a revisar
+    assert.deepEqual(faltantes({ ...p, fotos: ['x'] }), []);
+    assert.equal(armarItem({ ...p, fotos: ['x'] }, { userProducts: true }).family_name, 'Producto 1');
+
+    // la familia: un solo registro, primero las que están en venta, ordenadas por talle
+    const f = leerKV(kv, 'reg:ml-MLA100000003');
+    assert.equal(f.publicacion.titulo, 'Zapatillas Acme');
+    assert.equal(f.publicacion.precio, 2000);
+    assert.deepEqual(f.ml.items.map(i => [i.talle, i.id, i.estado]), [['40', 'MLA100000003', 'active'], ['41', 'MLA100000002', 'active'], ['39', 'MLA100000004', 'closed']]);
+    assert.equal(f.ml.id, 'MLA100000003');
+    assert.deepEqual(f.publicacion.talles, [{ talle: '40', cantidad: 5, fotos: [0] }, { talle: '41', cantidad: 2, precio: 1002, fotos: [1] }, { talle: '39', cantidad: 1, precio: 1004, fotos: [2] }]);
+    assert.ok(f.publicacion.atributos.some(x => x.id === 'SIZE'), 'sin SIZE la revisión no muestra los talles');
+
+    const lista = (await llamar('/api/registros')).registros;
+    assert.deepEqual(lista.map(x => x.id), ['ml-MLA100000001', 'ml-MLA100000003', 'borrador-previo']);
+    assert.deepEqual(lista[1].mlItems.map(i => i.id), f.ml.items.map(i => i.id));
+    assert.deepEqual(lista[0], { ...resumenRegistro(a), mlItems: null });
+    assert.equal(itemsDeRegistro(lista[0]).length, 1);
+    const seg = (await llamar('/api/seguimiento?forzar=1')).registros;
+    assert.equal(seg['ml-MLA100000001'].estado, 'activa');
+    assert.equal(seg['ml-MLA100000003'].talles.length, 3);
+    assert.deepEqual((await llamar('/api/importables')).publicaciones, [], 'ya no se ofrecen');
+  });
+});
+
+await testA('/api/importar: dos veces no cambia nada, nunca pisa un registro y rechaza lo ajeno, lo eliminado y los ids raros', async () => {
+  const items = [itemML(1), itemML(2), itemML(3, { seller_id: 999 }), itemML(4, { status: 'closed', sub_status: ['deleted'] }), itemML(5)];
+  const kv = fakeKV();
+  await conML({ items, kv }, async ({ llamar }) => {
+    await guardarReg(llamar, 'de-la-app-0001', { id: 'MLA100000002' });
+    const original = kv.datos.get('reg:de-la-app-0001');
+    const r = await llamar('/api/importar', { ids: [...items.map(i => i.id), 'MLA100000777', '../x', items[0].id] });
+    assert.equal(r.status, 200, r.error);
+    assert.deepEqual(r.importadas.map(i => i.ids), [['MLA100000001'], ['MLA100000005']], 'las que fallan no frenan a las demás');
+    assert.deepEqual(r.yaEstaban, ['MLA100000002']);
+    assert.deepEqual(r.fallaron.map(f => f.id).sort(), ['../x', 'MLA100000003', 'MLA100000004', 'MLA100000777']);
+    assert.match(r.fallaron.find(f => f.id === 'MLA100000003').error, /no es de tu cuenta/i);
+    assert.match(r.fallaron.find(f => f.id === 'MLA100000777').error, /not found/);
+    assert.ok(!r.pedidos.some(p => p.includes('..')), 'un id raro no llega a la URL');
+    assert.equal(kv.datos.get('reg:de-la-app-0001'), original);
+
+    // lo editado después de importar se conserva
+    await llamar('/api/registros/ml-MLA100000001', { publicacion: { titulo: 'Editado', precio: 5 } }, 'PUT');
+    await llamar('/api/importables');   // la app siempre lista antes: ahí queda anotado el detalle de talles de lo guardado
+    const antes = fotoKV(kv);
+    const otra = await llamar('/api/importar', { ids: ['MLA100000001', 'MLA100000002', 'MLA100000005'] });
+    assert.deepEqual(otra.importadas, []);
+    assert.equal(otra.yaEstaban.length, 3);
+    assert.equal(fotoKV(kv), antes);
+    assert.ok(!otra.pedidos.some(p => p.includes('/items')), 'ni se vuelven a pedir');
+    assert.equal((await llamar('/api/importar', { ids: [] })).status, 400);
+    assert.equal((await llamar('/api/importar', { ids: Array.from({ length: 201 }, (_, i) => `MLA${200000000 + i}`) })).status, 400);
+  });
+  // un registro con ese id que no dice sus ids de ML tampoco se pisa
+  const suyo = JSON.stringify({ id: 'ml-MLA100000001', nota: 'mío' });
+  const kv2 = fakeKV();
+  await kv2.put('reg:ml-MLA100000001', suyo);
+  await conML({ items, kv: kv2 }, async ({ llamar }) => {
+    const x = await llamar('/api/importar', { ids: ['MLA100000001'] });
+    assert.deepEqual([x.importadas, x.yaEstaban], [[], ['MLA100000001']]);
+    assert.equal(kv2.datos.get('reg:ml-MLA100000001'), suyo);
+  });
+});
+
+await testA('/api/importar: sin descripción o sin categoría se importa igual y se informa', async () => {
+  const items = [itemML(1), itemML(2)];
+  const falla = r => (r === '/items/MLA100000001/description' ? { status: 404 } : r.startsWith('/categories/') ? { status: 500 } : null);
+  await conML({ items, falla }, async ({ llamar, kv }) => {
+    const r = await llamar('/api/importar', { ids: items.map(i => i.id) });
+    assert.equal(r.importadas?.length, 2);
+    assert.deepEqual(r.sinDescripcion, ['ml-MLA100000001']);
+    const a = leerKV(kv, 'reg:ml-MLA100000001');
+    assert.equal(a.publicacion.descripcion, '');
+    assert.equal(a.publicacion.categoriaDatos.nombre, 'MLA5232');
+    assert.ok(a.publicacion.atributos.some(x => x.id === 'BRAND' && x.valor === 'Acme'));
+    assert.equal(leerKV(kv, 'reg:ml-MLA100000002').publicacion.descripcion, 'Descripción de MLA100000002');
+  });
+});
+
+await testA('/api/importar y /api/seguimiento: no pasan de 50 pedidos; lo que no entra vuelve en pendientes, con las familias enteras', async () => {
+  const sueltas = Array.from({ length: 60 }, (_, i) => itemML(i + 1, { category_id: `MLA${3000 + i}` }));
+  const familia = Array.from({ length: 6 }, (_, i) => zapa(500 + i, 35 + i));
+  const items = [...sueltas, ...familia];
+  await conML({ items }, async ({ llamar, kv }) => {
+    let pedidas = 0;
+    const r = await ImportarML.importarEnTandas(items.map(i => i.id), async ids => {
+      const x = await llamar('/api/importar', { ids });
+      assert.equal(x.status, 200, x.error);
+      assert.ok(x.pedidos.length <= 45, `${x.pedidos.length} pedidos en una invocación`);
+      pedidas++;
+      return x;
+    });
+    assert.ok(pedidas > 1);
+    assert.deepEqual(r.fallaron, []);
+    assert.equal(r.importadas.length, 61);
+    assert.equal(leerKV(kv, 'regs').length, 61);
+    assert.equal(leerKV(kv, 'reg:ml-MLA100000500').ml.items.length, 6);
+    const s = await llamar('/api/seguimiento?forzar=1');
+    assert.ok(s.pedidos.length <= 45, `${s.pedidos.length} pedidos en el seguimiento`);
+    assert.equal(s.diagnostico.preguntas.estado, 200);
+    assert.equal(Object.keys(s.registros).length, 61);
+    // el peor caso: las dos vías de visitas fallan (dos pedidos por publicación) y las preguntas necesitan sus tres pedidos
+    const peorML = r => (r.includes('visits') ? { status: 404 } : r.startsWith('/my/received_questions') ? { status: 403 }
+      : r.startsWith('/questions/search') ? { status: 200, cuerpo: { questions: [] } } : null);
+    await conML({ items, kv, falla: peorML }, async ({ llamar }) => {
+      const peor = await llamar('/api/seguimiento?forzar=1');
+      assert.ok(peor.pedidos.length <= 49, `${peor.pedidos.length} pedidos con las visitas caídas (queda uno para renovar el token)`);
+      assert.equal(peor.diagnostico.preguntas.estado, 200);
+    });
+  });
+});
+
+await testA('/api/importar: no empuja nada fuera del historial; escribe el índice una vez y deshace si esa escritura falla', async () => {
+  const items = [itemML(1), itemML(2), itemML(3)];
+  const kv = fakeKV();
+  const lleno = Array.from({ length: MAX_HISTORIAL - 2 }, (_, i) => ({ id: `viejo-${1000 + i}`, estado: 'borrador', mlId: null }));
+  await kv.put('regs', JSON.stringify(lleno));
+  await conML({ items, kv }, async ({ llamar }) => {
+    kv.escrituras.length = 0;
+    const r = await llamar('/api/importar', { ids: items.map(i => i.id) });
+    assert.equal(r.importadas.length, 2);
+    assert.deepEqual(r.fallaron.map(f => f.id), ['MLA100000003']);
+    assert.match(r.fallaron[0].error, /historial está lleno/);
+    assert.equal(kv.escrituras.filter(e => e.k === 'regs').length, 1);
+    const idx = leerKV(kv, 'regs');
+    assert.equal(idx.length, MAX_HISTORIAL);
+    assert.ok(lleno.every(v => idx.some(x => x.id === v.id)), 'no se cayó ninguno');
+  });
+  const roto = fakeKV();
+  const put = roto.put;
+  roto.put = async function (k, v, o) { if (k === 'regs') throw new Error('429'); return put.call(this, k, v, o); };
+  await conML({ items, kv: roto }, async ({ llamar }) => {
+    const r = await llamar('/api/importar', { ids: [items[0].id] });
+    assert.equal(r.status, 500);
+    assert.deepEqual([...roto.datos.keys()].filter(k => k.startsWith('reg:')), [], 'sin registros escondidos');
+  });
+});
+
+test('agruparItems: familia = mismo family_name y categoría con talle o color; repetidos de talle y color van aparte', () => {
+  const ids = grupos => grupos.map(g => g.map(i => i.id.slice(-2)));
+  assert.deepEqual(ids(agruparItems([zapa(10, 40), itemML(11), zapa(12, 41), zapa(13, 40), zapa(14, 40, { category_id: 'MLA1' })])),
+    [['10', '12'], ['11'], ['13'], ['14']]);
+  // la que está en venta se queda con la familia; la vieja cerrada del mismo talle va aparte
+  assert.deepEqual(ids(agruparItems([zapa(10, 40, { status: 'closed' }), zapa(12, 41), zapa(13, 40)])), [['10'], ['13', '12']]);
+  // sin talle ni color no hay variantes aunque compartan nombre
+  const igual = n => itemML(n, { family_name: 'Silla' });
+  assert.deepEqual(ids(agruparItems([igual(20), igual(21)])), [['20'], ['21']]);
+  assert.equal(fichaImportable(igual(20)).familia, null);
+  assert.equal(fichaImportable(zapa(10, 40)).familia, fichaImportable(zapa(12, 41, { family_name: '  zapatillas   ACME ' })).familia);
+});
+
+test('registroImportado: colores con fotos propias, tope de 6 fotos, envío, condición y paquete', () => {
+  const pic = n => ({ id: `P${n}`, secure_url: `https://http2.mlstatic.com/P${n}.jpg` });
+  const color = (n, c, fotos) => itemML(n, { family_name: 'Remera', attributes: [{ id: 'COLOR', value_name: c }, { id: 'ITEM_CONDITION', value_name: 'Reacondicionado' }], pictures: fotos.map(pic) });
+  const r = registroImportado([color(1, 'Rojo', [1, 2, 3, 4]), color(2, 'Azul', [5, 6, 7, 8])]);
+  assert.equal(r.fotos.length, 6);
+  assert.deepEqual(r.publicacion.talles.map(v => [v.color, v.fotos]), [['Rojo', [0, 1, 2, 3]], ['Azul', [4, 5]]]);
+  assert.equal(r.publicacion.condicion, 'reacondicionado');
+  assert.equal(r.publicacion.envio, 'retiro');
+  assert.equal(registroImportado([itemML(1, { shipping: { mode: 'me1' } })]).publicacion.envio, '');
+  assert.deepEqual(registroImportado([itemML(1, { shipping: { mode: 'me2', dimensions: '15x30x40,1500' } })]).publicacion.paquete, { pesoG: '1500', largoCm: '40', anchoCm: '30', altoCm: '15' });
+});
+
+/* ---------- importar de MercadoLibre: el código REAL de importar.js ---------- */
+
+test('importar (front): agrupa las familias en una fila, manda la que está en venta y describe la fila', () => {
+  const p = (id, extra) => ({ id, titulo: `T ${id}`, precio: 100, estado: 'activa', miniatura: '', familia: null, talle: null, color: null, ...extra });
+  const filas = ImportarML.agruparImportables([p('a', { familia: 'f', talle: '40', estado: 'vendida', precio: 90 }), p('b'), p('c', { familia: 'f', talle: '41', precio: 120, miniatura: 'https://m' }), p('b')]);
+  assert.deepEqual(filas.map(f => f.ids), [['c', 'a'], ['b']]);
+  assert.deepEqual([filas[0].titulo, filas[0].estado, filas[0].precio, filas[0].desde, filas[0].miniatura, filas[0].variantes], ['T c', 'activa', 90, true, 'https://m', ['41', '40']]);
+  const d = { pesos: n => `$${n}`, ESTADOS: { activa: 'Activa' } };
+  assert.equal(ImportarML.detalleDeFila(filas[0], d), 'desde $90 · Activa · 2 variantes: 41, 40');
+  assert.equal(ImportarML.detalleDeFila(filas[1], d), '$100 · Activa');
+  // La misma regla que el Worker: cada fila es un registro (el mismo talle repetido va aparte, y la que está en venta primero).
+  const items = [zapa(10, 40, { status: 'closed' }), zapa(12, 41), itemML(11), zapa(13, 40)];
+  const ordenar = grupos => grupos.map(g => [...g].sort()).sort();
+  assert.deepEqual(ordenar(ImportarML.agruparImportables(items.map(fichaImportable)).map(f => f.ids)), ordenar(agruparItems(items).map(g => g.map(i => i.id))));
+});
+
+await testA('importar (front): importarEnTandas completa los pendientes, no gira en falso y no pierde lo hecho si se corta', async () => {
+  const r = (extra = {}) => ({ importadas: [], yaEstaban: [], fallaron: [], sinDescripcion: [], pendientes: [], ...extra });
+  const mandados = [];
+  let x = await ImportarML.importarEnTandas(['a', 'b'], async ids => { mandados.push(ids); return mandados.length === 1 ? r({ importadas: [1], pendientes: ['b'] }) : r({ importadas: [2] }); });
+  assert.deepEqual([mandados, x.importadas], [[['a', 'b'], ['b']], [1, 2]]);
+  let veces = 0;
+  x = await ImportarML.importarEnTandas(['a'], async () => { if (++veces > 5) throw new Error('gira'); return r({ pendientes: ['a'] }); });
+  assert.equal(veces, 1);
+  assert.deepEqual(x.fallaron.map(f => f.id), ['a']);
+  await assert.rejects(ImportarML.importarEnTandas(['a'], async () => { throw new Error('sin red'); }), /sin red/);
+  veces = 0;
+  x = await ImportarML.importarEnTandas(['a', 'b'], async () => { if (veces++) throw new Error('se cortó'); return r({ importadas: [1], pendientes: ['b'] }); });
+  assert.deepEqual([x.importadas, x.fallaron], [[1], [{ id: 'b', error: 'se cortó' }]]);
+  assert.equal(ImportarML.textoImportacion(r({ importadas: [1, 2], yaEstaban: ['z'], fallaron: [{}], sinDescripcion: ['q'] })),
+    '2 publicaciones importadas · 1 ya estaba en el historial · 1 sin descripción · 1 falló.');
+  assert.equal(ImportarML.textoImportacion(r()), 'No se importó ninguna.');
+});
+
+await testA('importar (front): copiarFotos baja las de MercadoLibre, deja las propias y renumera las de cada talle si alguna se pierde', async () => {
+  const fotos = [{ id: 'F1', dataUrl: 'https://m/1' }, { dataUrl: 'data:propia' }, { id: 'F3', dataUrl: 'https://m/3' }];
+  const publicacion = { titulo: 't', talles: [{ talle: '40', fotos: [0] }, { talle: '41', fotos: [0, 2] }, { talle: '42' }] };
+  const bien = await ImportarML.copiarFotos(fotos, publicacion, async u => `data:${u}`);
+  assert.deepEqual(bien.fotos, [{ dataUrl: 'data:https://m/1' }, { dataUrl: 'data:propia' }, { dataUrl: 'data:https://m/3' }]);
+  assert.deepEqual([bien.perdidas, bien.bajadas, bien.publicacion], [0, 2, publicacion]);
+  const mal = await ImportarML.copiarFotos(fotos, publicacion, async u => { if (u.endsWith('1')) throw new Error('CORS'); return 'data:3'; });
+  assert.deepEqual(mal.fotos, [{ dataUrl: 'data:propia' }, { dataUrl: 'data:3' }]);
+  assert.equal(mal.perdidas, 1);
+  assert.deepEqual(mal.publicacion.talles, [{ talle: '40' }, { talle: '41', fotos: [1] }, { talle: '42' }]);
+  assert.deepEqual(publicacion.talles[0].fotos, [0], 'no muta el original');
+  assert.deepEqual((await ImportarML.copiarFotos(undefined, undefined, async () => '')).fotos, []);
+});
+
+/** El diálogo real con un DOM mínimo y una API que contesta lo que se le diga (o queda esperando). */
+function montarImportar(respuestas) {
+  const els = new Map();
+  const crear = tag => ({ tag, hijos: [], textContent: '', className: '', replaceChildren(...h) { this.hijos = h; }, append(...h) { this.hijos.push(...h); } });
+  const $ = id => { if (!els.has(id)) els.set(id, Object.assign(crear('x'), { hidden: false, disabled: false, checked: false, abierto: false, showModal() { this.abierto = true; }, close() { this.abierto = false; } })); return els.get(id); };
+  const llamadas = [], toasts = [];
+  let refrescos = 0;
+  const d = ImportarML.crearImportador({ $, crear, toast: t => toasts.push(t), pesos: n => `$${n}`, ESTADOS: {}, alImportar: () => { refrescos++; },
+    api: async (ruta, cuerpo) => { llamadas.push({ ruta, cuerpo }); const r = respuestas.shift(); const v = await (typeof r === 'function' ? r() : r); if (v instanceof Error) throw v; return v; } });
+  const casillas = () => $('importml-lista').hijos.map(li => li.hijos[0].hijos[0]);
+  return { d, $, llamadas, toasts, casillas, refrescos: () => refrescos };
+}
+const pubF = (id, extra = {}) => ({ id, titulo: `T ${id}`, precio: 100, estado: 'activa', miniatura: '', familia: null, talle: null, color: null, ...extra });
+const pagina = (publicaciones, siguiente = null) => ({ publicaciones, siguiente, tope: false, fallaron: [] });
+const hecho = (ids, extra = {}) => ({ importadas: ids.map(id => ({ id: `ml-${id}`, ids: [id] })), yaEstaban: [], fallaron: [], pendientes: [], sinDescripcion: [], ...extra });
+
+await testA('importar (diálogo): lista, "Ver más", elegir todas, importa lo elegido, cierra y refresca el historial', async () => {
+  const m = montarImportar([pagina([pubF('a'), pubF('b', { familia: 'f', talle: '40' })], 40), pagina([pubF('c', { familia: 'f', talle: '41' }), pubF('d')]), hecho(['a', 'b', 'c', 'd'])]);
+  await m.d.abrir();
+  assert.equal(m.$('importml').abierto, true);
+  assert.equal(m.casillas().length, 2);
+  assert.equal(m.$('importml-si').disabled, true);
+  assert.equal(m.$('importml-mas').hidden, false);
+  assert.match(m.$('importml-estado').textContent, /Ver más/);
+  const c = m.casillas()[1]; c.checked = true; c.onchange();
+  assert.equal(m.$('importml-si').textContent, 'Importar 1');
+  assert.equal(m.$('importml-todas').indeterminate, true);
+  await m.d.verMas();
+  assert.equal(m.llamadas[1].ruta, '/api/importables?desde=40');
+  assert.deepEqual(m.casillas().map(x => x.checked), [false, true, false], 'la familia elegida sigue elegida y suma el talle nuevo');
+  assert.equal(m.$('importml-mas').hidden, true);
+  m.$('importml-todas').checked = true; m.d.elegirTodas();
+  assert.equal(m.$('importml-si').textContent, 'Importar 3');
+  await m.d.confirmar();
+  assert.deepEqual(m.llamadas[2], { ruta: '/api/importar', cuerpo: { ids: ['a', 'b', 'c', 'd'] } });
+  assert.equal(m.$('importml').abierto, false);
+  assert.equal(m.refrescos(), 1);
+  assert.match(m.toasts.at(-1), /importadas/);
+});
+
+await testA('importar (diálogo): nada para importar, error de ML con Reintentar, y fallos que quedan a la vista', async () => {
+  const vacio = montarImportar([pagina([])]);
+  await vacio.d.abrir();
+  assert.match(vacio.$('importml-estado').textContent, /No hay nada para importar/);
+  assert.equal(vacio.$('importml-todas-caja').hidden, true);
+  assert.equal(vacio.$('importml-si').disabled, true);
+
+  const m = montarImportar([new Error('MercadoLibre no responde'), pagina([pubF('a'), pubF('b')]), hecho(['a'], { fallaron: [{ id: 'b', error: 'no se pudo' }] }), new Error('sin red')]);
+  await m.d.abrir();
+  assert.equal(m.$('importml-aviso').hidden, false);
+  assert.match(m.$('importml-aviso').hijos[0].textContent, /MercadoLibre no responde/);
+  assert.equal(m.$('importml-mas').textContent, 'Reintentar');
+  assert.doesNotMatch(m.$('importml-estado').textContent, /No hay nada/, 'un error no es "no hay nada"');
+  await m.d.verMas();
+  assert.equal(m.llamadas[1].ruta, '/api/importables?desde=0');
+  assert.equal(m.$('importml-aviso').hidden, true);
+  m.$('importml-todas').checked = true; m.d.elegirTodas();
+  await m.d.confirmar();
+  assert.equal(m.$('importml').abierto, true, 'con fallos no se cierra');
+  assert.equal(m.casillas().length, 1, 'la importada sale de la lista');
+  assert.equal(m.$('importml-aviso').hijos[1].hijos[0].textContent, 'T b: no se pudo');
+  await m.d.confirmar();
+  assert.match(m.$('importml-aviso').hijos[0].textContent, /No se pudo importar: sin red/);
+  assert.equal(m.refrescos(), 2);
+  assert.equal(m.$('importml-si').disabled, false, 'se puede reintentar');
+});
+
+await testA('importar (diálogo): mientras importa no se cierra ni se manda dos veces; una respuesta de una apertura vieja se ignora', async () => {
+  let soltar;
+  const m = montarImportar([pagina([pubF('a')]), () => new Promise(r => { soltar = r; })]);
+  await m.d.abrir();
+  m.$('importml-todas').checked = true; m.d.elegirTodas();
+  const envio = m.d.confirmar();
+  await tick();
+  m.d.confirmar();
+  m.d.cerrar();
+  let frenado = false;
+  m.d.alCancelar({ preventDefault: () => { frenado = true; } });
+  assert.deepEqual([m.llamadas.length, m.$('importml').abierto, frenado, m.$('importml-si').disabled], [2, true, true, true]);
+  soltar(hecho(['a']));
+  await envio;
+  assert.equal(m.$('importml').abierto, false);
+
+  let vieja;
+  const n = montarImportar([() => new Promise(r => { vieja = r; }), pagina([pubF('nueva')])]);
+  const primera = n.d.abrir();
+  n.d.cerrar();
+  await n.d.abrir();
+  vieja(pagina([pubF('vieja')]));
+  await primera;
+  assert.equal(n.casillas().length, 1);
+  assert.equal(n.$('importml-lista').hijos[0].hijos[0].hijos[2].hijos[0].textContent, 'T nueva');
+});
+
+test('importar está cableado: index.html, app.js y sw.js (cada ?v= de la página es el mismo del shell offline)', () => {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const sw = readFileSync(new URL('../sw.js', import.meta.url), 'utf8');
+  for (const id of ['importml-abrir', 'importml', 'importml-cerrar', 'importml-todas-caja', 'importml-todas', 'importml-lista', 'importml-estado', 'importml-aviso', 'importml-mas', 'importml-si']) {
+    assert.equal(html.split(`id="${id}"`).length, 2, `id ${id} una sola vez`);
+  }
+  assert.ok(html.indexOf('src="importar.js') > 0 && html.indexOf('src="importar.js') < html.indexOf('src="app.js'));
+  const versionados = [...html.matchAll(/(?:src|href)="([\w-]+\.(?:js|css)\?v=\d+)"/g)].map(m => m[1]);
+  assert.ok(versionados.length >= 6);
+  for (const archivo of versionados) assert.ok(sw.includes(`'${archivo}'`), `${archivo} en el SHELL`);
+  for (const [id, evento, fn] of [['importml-mas', 'click', 'verMas'], ['importml-todas', 'change', 'elegirTodas'], ['importml-si', 'click', 'confirmar'], ['importml-cerrar', 'click', 'cerrar'], ['importml', 'cancel', 'alCancelar']]) {
+    assert.ok(fuenteApp.includes(`$('${id}').addEventListener('${evento}', importador.${fn});`), id);
+  }
+  assert.match(fuenteApp, /ImportarML\.copiarFotos\(reg\.fotos, conPrecio, bajarFoto\)/);
+  assert.doesNotMatch(readFileSync(new URL('../importar.js', import.meta.url), 'utf8'), /\bdocument\b|\bfetch\(/);
 });
 
 console.log(`\n${n} tests en verde`);

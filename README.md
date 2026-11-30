@@ -11,8 +11,10 @@ index.html, app.js, styles.css   PWA en vanilla JS, sin build (Worker de estáti
 config.js                        URL del Worker (no es secreta)
 wrangler-app.toml, .assetsignore deploy de la app y lo que NO se publica
 sw.js, manifest.webmanifest      instalable desde Chrome Android
+importar.js                      diálogo «Importar de MercadoLibre»
 worker/worker.js                 backend en Cloudflare Workers: OAuth, MercadoLibre y rutas
 worker/registros.js              historial y borradores en el KV (reg:<id> + índice regs)
+worker/importacion.js            publicaciones que ya están en ML → registros del historial
 worker/ia.js                     las dos llamadas a Claude (claude-opus-5-5)
 worker/logica.js                 lógica pura: atributos, armado del ítem, precio, errores
 worker/test.mjs                  tests de logica.js sin red:  node worker/test.mjs

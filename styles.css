@@ -241,6 +241,21 @@ dialog.pub h3 { margin: 16px 0 6px; font-size: 1rem; }
 .pub-precio { display: flex; flex-wrap: wrap; gap: 8px; align-items: stretch; }
 .pub-precio .precio-input { flex: 1 1 160px; min-width: 0; }
 .pub-precio .precio-input input { width: 100%; min-width: 0; }
+/* Importar de MercadoLibre: en el celu el título del historial queda arriba y sus botones abajo, en una fila */
+@media (max-width: 699px) {
+  #historial .titulo-seccion { flex-wrap: wrap; }
+  #historial .titulo-derecha { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0 14px; width: 100%; }
+}
+/* Una fila por publicación (o por familia de talles), con su casilla */
+dialog.importml { width: min(520px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; }
+dialog.importml .titulo-seccion h2 { margin: 0; font-size: 1.05rem; }
+.importables { list-style: none; margin: 8px 0 0; padding: 0; }
+.importables li { border-top: 1px solid var(--borde); }
+.importables label { display: flex; align-items: center; gap: 10px; padding: 8px 0; cursor: pointer; }
+.importables input { flex: none; width: auto; margin: 0; }
+.importables img { flex: none; width: 48px; height: 48px; border-radius: var(--radio); object-fit: cover; background: var(--fondo); }
+.importables .item-texto strong { white-space: normal; overflow-wrap: anywhere; }
+#importml-estado:empty { display: none; }
 .preguntas { list-style: none; margin: 0; padding: 0; }
 .preguntas li { display: grid; gap: 6px; padding: 10px 0; border-top: 1px solid var(--borde); }
 .preguntas li:first-child { border-top: 0; padding-top: 0; }

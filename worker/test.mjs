@@ -4031,8 +4031,10 @@ await testA('cron: avisa una sola vez por pregunta, con título y comienzo, sin 
     await guardarReg(llamar, 'registro-taladro', { id: 'MLA100000001' });
     await kv.put('seguimiento', '{"registros":{}}');
     let r = await vuelta();
-    assert.deepEqual(r.enviados.map(e => e.url), [a.endpoint, b.endpoint]);
-    const { init } = r.enviados[0];
+    assert.deepEqual(r.enviados.map(e => e.url).sort(), [a.endpoint, b.endpoint].sort());
+    // salen en paralelo: cada envío se busca por su dirección, no por el orden
+    const para = s => r.enviados.find(e => e.url === s.endpoint);
+    const { init } = para(a);
     assert.equal(init.method, 'POST');
     assert.equal(init.redirect, 'manual', 'una redirección no lleva el pedido a otro lado');
     assert.deepEqual([init.headers['content-encoding'], init.headers.ttl], ['aes128gcm', '86400']);
@@ -4056,7 +4058,7 @@ await testA('cron: avisa una sola vez por pregunta, con título y comienzo, sin 
     mundo.preguntas = [larga, preguntaML(2)];
     r = await vuelta();
     assert.equal(r.enviados.length, 2);
-    const otro = JSON.parse(descifrar(r.enviados[1].init.body, b));
+    const otro = JSON.parse(descifrar(para(b).init.body, b));
     assert.deepEqual([otro.titulo, otro.registroId, otro.texto], ['Título en ML de MLA100000002', '', 'Pregunta nueva: Hola, pregunta número 2']);
     assert.deepEqual(JSON.parse(kv.datos.get('push:avisadas')), ['9001', '9002']);
     // se responde y vuelve a aparecer (listado atrasado de ML): no se repite

@@ -73,7 +73,26 @@
       $(`pub-${campo}`).value = valor;
       cargado[campo] = $(`pub-${campo}`).value;   // como lo deja el navegador (un textarea cambia los saltos de línea)
     }
+    /** Cómo quedaría un valor en el campo, sin ponerlo (lo escrito no se toca). */
+    const comoEnCampo = valor => String(valor).replace(/\r\n?/g, '\n');
     const sinGuardar = () => ['precio', 'stock', 'descripcion'].some(c => $(`pub-${c}`).value !== cargado[c]);
+
+    let apertura = 0;       // cuántas veces se abrió el panel: distingue una reapertura de la misma publicación
+    let guardandoDe = null; // la publicación cuya descripción está yendo a MercadoLibre
+    let subida = null;      // la descripción guardada desde que se abrió: una ficha que llegue después trae la anterior
+
+    /* ---- el cartel de avisos ---- */
+    /* El panel es un diálogo modal y tapa lo que quede afuera: mientras está abierto, el cartel vive adentro. */
+    let casaDelCartel = null;   // dónde está cuando el panel está cerrado
+    function meterCartel() {
+      const panel = $('pub'), cartel = $('toast');
+      if (!casaDelCartel) {
+        casaDelCartel = cartel.parentNode;
+        // "close" llega un rato después de cerrar: si para entonces ya se reabrió, el cartel se queda adentro.
+        panel.addEventListener('close', () => { if (!panel.open) casaDelCartel.append(cartel); });
+      }
+      panel.append(cartel);
+    }
 
     /* ---- pintar ---- */
 
@@ -123,6 +142,8 @@
       const primero = pub.seg?.talles?.[0] || pub.seg;
       cargar('stock', primero?.disponibles ? String(primero.disponibles) : '');
       cargar('descripcion', '');
+      apertura++;
+      subida = null;
       pub.ficha = null;
       pub.items = [];
       // Siempre se arranca en "Todos los talles": una elección vieja ("Solo 41") no puede seguir rigiendo con la caja oculta.
@@ -132,6 +153,7 @@
       pintarTalles();
       pintar();
       $('pub').showModal();
+      meterCartel();
       cargarFicha(r.id);
       await cargarPreguntasDe(r.id);
     }
@@ -142,10 +164,28 @@
         const reg = await api(`/api/registros/${encodeURIComponent(registroId)}`);
         if (pub.reg?.id !== registroId) return;   // mientras tanto abrieron otra
         pub.ficha = reg;
-        cargar('descripcion', reg.publicacion?.descripcion || '');
         pub.items = reg.ml?.items || [];
         pintarTalles();
+        if (subida != null) await guardarBorrador(registroId, reg, subida);   // ya se guardó otra: la que trae es la anterior
+        else llegaDescripcion(reg.publicacion?.descripcion || '');
       } catch { /* sin la ficha igual se puede cambiar precio, estado y stock */ }
+    }
+
+    /** La descripción de la ficha va al campo, salvo que ya se haya escrito ahí: eso no se pisa y queda sin guardar. */
+    function llegaDescripcion(texto) {
+      const campo = $('pub-descripcion');
+      if (campo.value === cargado.descripcion) { cargar('descripcion', texto); return; }
+      cargado.descripcion = comoEnCampo(texto);
+      if (texto && campo.value !== cargado.descripcion && guardandoDe !== pub.reg && $('pub').open) {
+        toast('Dejé lo que escribiste en la descripción. La publicación ya tenía otra: si guardás, la reemplazás. Para verla, tocá la ✕ (lo escrito se descarta) y volvé a abrirla.');
+      }
+    }
+
+    /** El borrador guardado también queda con la descripción nueva (si no, "Republicar" o reabrir mostraría la vieja). */
+    async function guardarBorrador(registroId, ficha, descripcion) {
+      if (!ficha?.publicacion) return;
+      try { await api(`/api/registros/${registroId}`, { publicacion: { ...ficha.publicacion, descripcion } }, 'PUT'); ficha.publicacion.descripcion = descripcion; }
+      catch { /* ya está en MercadoLibre; solo el borrador local queda con la anterior */ }
     }
 
     /* ---- cambiar ---- */
@@ -167,8 +207,14 @@
       const rotulos = Object.fromEntries(items.map(i => [i.id, rotuloDeItem(i)]));
       const varios = ids.length > 1 || !!seg?.talles;
       const abierta = () => pub.reg === r;   // el panel sigue en esta publicación
-      const botones = $('pub').querySelectorAll('button');
+      const vez = apertura;
+      const campo = nombre === 'stock' || nombre === 'descripcion' ? $(`pub-${nombre}`) : null;   // el que se reemplaza con lo que vuelve
+      const escrito = campo?.value;   // lo que decía al mandarlo
+      let volvio = null;              // y cómo quedó guardado
+      // El "Deshacer" del cartel vive adentro del panel pero no es un cambio: no se bloquea.
+      const botones = [...$('pub').querySelectorAll('button')].filter(b => b.id !== 'toast-accion');
       pub.ocupado = true;
+      if (nombre === 'descripcion') guardandoDe = r;
       botones.forEach(b => { b.disabled = true; });
       try {
         const { hechos, fallos } = await aplicarEnCadaItem(ids, rotulos, id => api(`/api/publicaciones/${id}`, { accion: nombre, ...datos }));
@@ -177,18 +223,19 @@
         // Guardado en todo lo elegido: deja de estar pendiente. Si algo falló, lo escrito sigue haciendo falta para reintentar.
         const guardado = abierta() && !fallos.length;
         if (guardado && nombre === 'precio') cargado.precio = miles(datos.precio);
-        if (guardado && nombre === 'stock') cargado.stock = String(res.cantidad ?? datos.stock);
+        if (campo && abierta()) {
+          // Lo que volvió (ya limpio, como quedó en MercadoLibre) va al campo solo si nadie escribió ahí desde que se mandó
+          // (o, si se reabrió, desde que se cargó). Si siguieron escribiendo, eso queda y está sin guardar.
+          volvio = comoEnCampo((nombre === 'stock' ? res.cantidad : res.descripcion) ?? datos[nombre]);
+          if (campo.value === (vez === apertura ? escrito : cargado[nombre])) campo.value = volvio;
+          if (guardado) cargado[nombre] = volvio;
+          if (nombre === 'descripcion') subida = volvio;
+        }
         if (nombre === 'descripcion') {
-          if (abierta()) $('pub-descripcion').value = res.descripcion ?? $('pub-descripcion').value;   // ya limpia, como quedó en MercadoLibre
-          if (guardado) cargado.descripcion = $('pub-descripcion').value;
-          // El borrador guardado también queda con la descripción nueva (si no, "Republicar" o reabrir mostraría la vieja).
-          if (ficha?.publicacion) {
-            try { await api(`/api/registros/${r.id}`, { publicacion: { ...ficha.publicacion, descripcion: res.descripcion } }, 'PUT'); ficha.publicacion.descripcion = res.descripcion; }
-            catch { /* ya está en MercadoLibre; solo el borrador local queda con la anterior */ }
-          }
+          // Si la ficha llegó mientras se guardaba, es la de ahora.
+          await guardarBorrador(r.id, ficha || (abierta() ? pub.ficha : null), res.descripcion);
         } else if (varios) {
           // Varios talles: los totales y el estado son de todos, así que se vuelven a pedir.
-          if (nombre === 'stock' && res.cantidad != null && abierta()) $('pub-stock').value = String(res.cantidad);
           await cargarSeguimiento(historialVista.registros, true);
           if (abierta()) {
             pub.seg = historialVista.seguimiento[r.id] || pub.seg;
@@ -198,17 +245,16 @@
           const nuevo = { ...(seg || {}), mlId, estado: res.estado, precio: res.precio ?? seg?.precio ?? null,
             ...(res.cantidad != null ? { disponibles: res.cantidad } : {}) };
           historialVista.seguimiento[r.id] = nuevo;
-          if (abierta()) {
-            pub.seg = nuevo;
-            if (nombre === 'stock' && res.cantidad != null) $('pub-stock').value = String(res.cantidad);
-          }
+          if (abierta()) pub.seg = nuevo;
           dibujarHistorial(historialVista.registros);
         }
-        toast(textoResultado(nombre, ids.length, fallos));
+        const despues = volvio !== null && abierta() && campo.value !== volvio;
+        toast(textoResultado(nombre, ids.length, fallos) + (despues ? ' Lo que escribiste después sigue sin guardar.' : ''));
       } catch (e) {
         toast(e.message);
       } finally {
         pub.ocupado = false;
+        guardandoDe = null;
         botones.forEach(b => { b.disabled = false; });
         pintar();   // pinta lo que esté abierto ahora (si pasó a otra publicación, es la de ella)
       }

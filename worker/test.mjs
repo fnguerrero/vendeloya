@@ -1886,7 +1886,7 @@ const tick = () => new Promise(r => setTimeout(r, 0));
  * y asignar un valor que no existe lo vacía), una API falsa que anota cada llamada (y puede fallar o quedarse esperando por ítem),
  * y un reloj controlable. Devuelve todo lo que hace falta para mirar qué pasó.
  */
-function montarPanel({ fichas = {}, fichaCaida = false, fallan = [], seguimientoNuevo = () => ({}) } = {}) {
+function montarPanel({ fichas = {}, fichaCaida = false, fallan = [], seguimientoNuevo = () => ({}), responde = () => null } = {}) {
   const elementos = new Map();
   class Select {
     constructor() { this.opciones = []; this._v = ''; }
@@ -1895,10 +1895,18 @@ function montarPanel({ fichas = {}, fichaCaida = false, fallan = [], seguimiento
     replaceChildren(...o) { this.opciones = o; this._v = o[0]?.value ?? ''; }
   }
   const botones = [{ disabled: false }, { disabled: false }, { disabled: false }];
+  const pagina = { append(x) { x.parentNode = pagina; } };
+  const alCerrar = [];     // quienes escuchan el "close" del diálogo
+  const donde = [];        // dónde estaba el cartel cuando salió cada aviso
   const $ = id => {
     if (!elementos.has(id)) {
       const e = id === 'pub-alcance' ? new Select() : { value: '', textContent: '', hidden: false, disabled: false, href: '', focus() {}, replaceChildren() {} };
-      if (id === 'pub') Object.assign(e, { abierto: false, showModal() { this.abierto = true; }, querySelectorAll: () => botones });
+      if (id === 'pub') Object.assign(e, { open: false, showModal() { this.open = true; }, querySelectorAll: () => botones,
+        append(x) { x.parentNode = e; }, addEventListener(evento, fn) { assert.equal(evento, 'close'); alCerrar.push(fn); },
+        close() { this.open = false; },                          // como en el navegador, el evento "close" llega después…
+        avisarCierre() { alCerrar.forEach(fn => fn()); },
+        cerrar() { this.close(); this.avisarCierre(); } });      // …y esto es cerrar y que llegue
+      if (id === 'toast') e.parentNode = pagina;
       if (id === 'pub-vendida') e.textContent = 'Marcar vendida';
       elementos.set(id, e);
     }
@@ -1926,12 +1934,12 @@ function montarPanel({ fichas = {}, fichaCaida = false, fallan = [], seguimiento
     if ((m = /^\/api\/publicaciones\/(.+)$/.exec(ruta))) {
       await puertas.get(m[1])?.promesa;
       if (fallan.includes(m[1])) throw new Error('ML rechazó el cambio');
-      return respuestaDe(cuerpo.accion, cuerpo, m[1]);
+      return responde(cuerpo.accion, cuerpo, m[1]) || respuestaDe(cuerpo.accion, cuerpo, m[1]);
     }
     throw new Error(`ruta no simulada ${ruta}`);
   };
   const panel = crearPanelPublicacion({
-    pub, $, api, toast: t => toasts.push(t), miles: n => (Number(n) > 0 ? String(n) : ''),
+    pub, $, api, toast: t => { toasts.push(t); donde.push($('toast').parentNode); }, miles: n => (Number(n) > 0 ? String(n) : ''),
     ESTADOS: { activa: 'Activa', pausada: 'Pausada', publicada: 'Publicada', vendida: 'Vendida', finalizada: 'Finalizada', en_revision: 'En revisión' },
     historialVista, cargarSeguimiento: async (_registros, _forzar) => { llamadas.push({ ruta: 'cargarSeguimiento' }); Object.assign(historialVista.seguimiento, seguimientoNuevo(historialVista)); },
     dibujarTalles: (_lista, items) => { llamadas.push({ ruta: 'dibujarTalles', n: items.length }); },
@@ -1944,7 +1952,9 @@ function montarPanel({ fichas = {}, fichaCaida = false, fallan = [], seguimiento
   });
   const retener = id => { let soltar; const promesa = new Promise(r => { soltar = r; }); puertas.set(id, { promesa, soltar }); return soltar; };
   const puts = () => llamadas.filter(l => /^\/api\/publicaciones\//.test(l.ruta ?? ''));
-  return { panel, pub, $, llamadas, toasts, historialVista, reloj, botones, retener, puts, ids: () => puts().map(l => l.ruta.split('/').pop()) };
+  const borradores = () => llamadas.filter(l => l.metodo === 'PUT' && /^\/api\/registros\//.test(l.ruta ?? ''));
+  return { panel, pub, $, llamadas, toasts, historialVista, reloj, botones, retener, puts, ids: () => puts().map(l => l.ruta.split('/').pop()),
+    borradores, pagina, alCerrar, donde };
 }
 /** Un registro con varios talles: lo que trae el historial (r), su seguimiento (seg) y su ficha completa. */
 const talles3 = [{ id: 'MLA1', talle: '40' }, { id: 'MLA2', talle: '41' }, { id: 'MLA3', talle: '42' }];
@@ -4359,18 +4369,14 @@ function montarAvisoSobrePanel(opciones = {}) {
   const m = montarPanel({ fichas: { A: fichaA(), B: fichaB() }, ...opciones });
   m.historialVista.seguimiento.B = { mlId: 'MLB1', estado: 'activa', precio: 777, disponibles: 2 };
   const abiertas = [], recargas = [], avisos = [];
-  const alCerrar = [];
-  const pagina = { append(x) { x.parentNode = pagina; } };
-  const cartel = { parentNode: pagina };
-  const dialogo = { open: true, append(x) { x.parentNode = dialogo; }, addEventListener(evento, fn) { assert.equal(evento, 'close'); alCerrar.push(fn); },
-    cerrar() { this.open = false; alCerrar.splice(0).forEach(fn => fn()); } };
-  const $ = id => id === 'pub' ? dialogo : id === 'toast' ? cartel : id === 'pub-preguntas' ? { querySelectorAll: () => [] } : m.$(id);
-  const abrir = AvisosVY.crearApertura({ $, pub: m.pub, toast: t => avisos.push(t), registros: () => [regA, regB].map(r => ({ ...r, estado: 'publicada' })),
+  const dialogo = m.$('pub'), cartel = m.$('toast');
+  const $ = id => id === 'pub-preguntas' ? { querySelectorAll: () => [] } : m.$(id);
+  const abrir = AvisosVY.crearApertura({ $, pub: m.pub, toast: t => { avisos.push(t); m.donde.push(cartel.parentNode); }, registros: () => [regA, regB].map(r => ({ ...r, estado: 'publicada' })),
     sinGuardar: m.panel.sinGuardar, cargarPreguntasDe: id => recargas.push(id),
     abrirPublicacion: async r => { abiertas.push(r.id); await m.panel.abrir(r); await tick(); } });
   /** Toca el aviso de otra publicación y dice si se cambió a ella. */
   const tocarB = async () => { const antes = abiertas.length; await abrir('B'); return abiertas.length > antes; };
-  return { ...m, abrir, tocarB, abiertas, recargas, avisos, dialogo, cartel, pagina, alCerrar };
+  return { ...m, abrir, tocarB, abiertas, recargas, avisos, dialogo, cartel };
 }
 const ESCRITO = { precio: '1234', stock: '9', descripcion: 'a medio escribir' };
 
@@ -4498,7 +4504,6 @@ await testA('avisos (al tocar uno): descartar (volver al valor de antes, o cerra
   m.dialogo.cerrar();   // cerró la publicación: lo escrito se descartó a propósito
   await m.abrir('A');
   assert.equal(m.pub.reg.id, 'A');
-  m.dialogo.open = true;
   assert.equal(await m.tocarB(), true, 'y la recién abierta no arrastra nada');
   assert.deepEqual(m.avisos, []);
 });
@@ -4538,6 +4543,279 @@ test('avisos está cableado: index.html, app.js, sw.js y wrangler.toml', () => {
   assert.equal(front.match(/requestPermission\(/g).length, 1);
   assert.doesNotMatch(fuenteApp, /requestPermission/);
   assert.match(lee('./wrangler.toml'), /^\[triggers\]\r?\ncrons = \["\*\/10 \* \* \* \*"\]/m);
+});
+
+/* ---------- panel: lo escrito mientras llega la ficha o la respuesta, y el cartel con el panel abierto ---------- */
+
+const AVISO_FICHA = /^Dejé lo que escribiste en la descripción/;
+const DESPUES = / Lo que escribiste después sigue sin guardar\.$/;
+const unaA = () => ({ ...fichaA(), ml: { items: [{ id: 'MLA1' }] } });
+const segUnaA = () => ({ mlId: 'MLA1', estado: 'activa', precio: 1000, disponibles: 5 });
+/** Abre A con la ficha demorada: devuelve el panel y cómo hacer que llegue. */
+async function conFichaDemorada(opciones = {}) {
+  const m = montarAvisoSobrePanel(opciones);
+  const soltar = m.retener('ficha:A');
+  await abrirCon(m, regA, segA());
+  return { ...m, llega: async () => { soltar(); await tick(); await tick(); } };
+}
+const escribir = (m, campo, valor) => { m.$(`pub-${campo}`).value = valor; };
+const loQueDice = (m, campo) => m.$(`pub-${campo}`).value;
+
+await testA('panel (ficha tardía): lo escrito en la descripción antes de que llegue no se pisa, queda sin guardar y se avisa', async () => {
+  const m = await conFichaDemorada();
+  escribir(m, 'descripcion', 'mi texto');
+  await m.llega();
+  assert.equal(loQueDice(m, 'descripcion'), 'mi texto');
+  assert.equal(m.panel.sinGuardar(), true);
+  assert.equal(m.toasts.length, 1);
+  assert.match(m.toasts[0], AVISO_FICHA);
+  assert.strictEqual(m.donde[0], m.dialogo, 'el aviso se ve con el panel abierto');
+  assert.deepEqual([m.pub.ficha.id, m.pub.items.length], ['A', 3], 'el resto de la ficha sí entra');
+  assert.equal(await m.tocarB(), false, 'tocar un aviso no la descarta');
+  await m.panel.accion('descripcion', { descripcion: 'mi texto' });
+  assert.equal(m.panel.sinGuardar(), false, 'guardando se resuelve');
+  assert.equal(m.borradores().at(-1).cuerpo.publicacion.descripcion, 'mi texto');
+});
+
+await testA('panel (ficha tardía): sin nada propio que conservar entra normal y sin aviso (borrado lo escrito, o igual a la que había)', async () => {
+  const borrado = await conFichaDemorada();
+  escribir(borrado, 'descripcion', 'x');
+  escribir(borrado, 'descripcion', '');
+  await borrado.llega();
+  assert.deepEqual([loQueDice(borrado, 'descripcion'), borrado.panel.sinGuardar(), borrado.toasts], ['vieja A', false, []]);
+  const igual = await conFichaDemorada({ fichas: { A: { ...fichaA(), publicacion: { descripcion: 'uno\r\ndos' } } } });
+  escribir(igual, 'descripcion', 'uno\ndos');
+  await igual.llega();
+  assert.deepEqual([loQueDice(igual, 'descripcion'), igual.panel.sinGuardar(), igual.toasts], ['uno\ndos', false, []]);
+  const vacia = await conFichaDemorada({ fichas: { A: { ...fichaA(), publicacion: {} } } });
+  escribir(vacia, 'descripcion', 'nueva');
+  await vacia.llega();
+  assert.deepEqual([loQueDice(vacia, 'descripcion'), vacia.panel.sinGuardar(), vacia.toasts], ['nueva', true, []], 'no había otra: nada que avisar');
+  const cerrado = await conFichaDemorada();
+  escribir(cerrado, 'descripcion', 'mi texto');
+  cerrado.dialogo.cerrar();
+  await cerrado.llega();
+  assert.deepEqual(cerrado.toasts, [], 'con el panel cerrado no se avisa');
+});
+
+await testA('panel (ficha tardía): guardada la descripción antes de que llegue, la ficha vieja no la pisa y el borrador queda con la nueva', async () => {
+  const m = await conFichaDemorada();
+  escribir(m, 'descripcion', 'nueva');
+  await m.panel.accion('descripcion', { descripcion: 'nueva' });
+  assert.equal(m.borradores().length, 0, 'todavía no hay ficha');
+  await m.llega();
+  assert.deepEqual([loQueDice(m, 'descripcion'), m.panel.sinGuardar()], ['nueva', false]);
+  assert.deepEqual(m.borradores().map(l => [l.ruta, l.cuerpo.publicacion]), [['/api/registros/A', { titulo: 'Zapas A', descripcion: 'nueva' }]]);
+  assert.equal(m.pub.ficha.publicacion.descripcion, 'nueva');
+  assert.ok(!m.toasts.some(t => AVISO_FICHA.test(t)));
+  // y si encima siguió escribiendo, eso queda, sin guardar
+  const sigue = await conFichaDemorada();
+  escribir(sigue, 'descripcion', 'nueva');
+  await sigue.panel.accion('descripcion', { descripcion: 'nueva' });
+  escribir(sigue, 'descripcion', 'nueva y más');
+  await sigue.llega();
+  assert.deepEqual([loQueDice(sigue, 'descripcion'), sigue.panel.sinGuardar()], ['nueva y más', true]);
+});
+
+await testA('panel (ficha tardía): si llega mientras se guarda la descripción, no hay aviso de más y el borrador se actualiza', async () => {
+  const m = await conFichaDemorada();
+  escribir(m, 'descripcion', 'nueva');
+  const soltar = m.retener('MLA2');
+  const guardando = m.panel.accion('descripcion', { descripcion: 'nueva' });
+  await tick();
+  await m.llega();
+  assert.equal(loQueDice(m, 'descripcion'), 'nueva');
+  assert.deepEqual(m.toasts, []);
+  soltar();
+  await guardando;
+  assert.deepEqual([loQueDice(m, 'descripcion'), m.panel.sinGuardar()], ['nueva', false]);
+  assert.equal(m.borradores().at(-1).cuerpo.publicacion.descripcion, 'nueva');
+});
+
+await testA('panel (ficha tardía): con el guardado fallido o parcial lo escrito sigue sin guardar y se puede reintentar', async () => {
+  for (const cuantos of [3, 1]) {
+    const fallan = ['MLA2', 'MLA1', 'MLA3'].slice(0, cuantos);
+    const m = await conFichaDemorada({ fallan });
+    escribir(m, 'descripcion', 'nueva');
+    await m.panel.accion('descripcion', { descripcion: 'nueva' });
+    await m.llega();
+    assert.deepEqual([loQueDice(m, 'descripcion'), m.panel.sinGuardar()], ['nueva', true], `${cuantos} fallo(s)`);
+    fallan.length = 0;
+    await m.panel.accion('descripcion', { descripcion: 'nueva' });
+    assert.equal(m.panel.sinGuardar(), false, 'el reintento lo resuelve');
+  }
+});
+
+await testA('panel (ficha que no llega): lo escrito queda, sin guardar hasta que se guarde', async () => {
+  const m = montarAvisoSobrePanel({ fichaCaida: true });
+  await abrirCon(m, regA, segA());
+  escribir(m, 'descripcion', 'a mano');
+  assert.equal(m.panel.sinGuardar(), true);
+  await m.panel.accion('descripcion', { descripcion: 'a mano' });
+  assert.deepEqual([loQueDice(m, 'descripcion'), m.panel.sinGuardar()], ['a mano', false]);
+});
+
+await testA('panel (ficha tardía): el guardado de A en vuelo no calla el aviso de la ficha de B', async () => {
+  const m = montarAvisoSobrePanel();
+  await abrirCon(m, regA, segA());
+  const soltarA = m.retener('MLA2'), soltarB = m.retener('ficha:B');
+  const deA = m.panel.accion('descripcion', { descripcion: 'de A' });
+  await tick();
+  await m.panel.abrir(regB);
+  escribir(m, 'descripcion', 'texto para B');
+  soltarB();
+  await tick();
+  assert.match(m.toasts.at(-1), AVISO_FICHA);
+  soltarA();
+  await deA;
+  assert.deepEqual([loQueDice(m, 'descripcion'), m.panel.sinGuardar()], ['texto para B', true]);
+  assert.doesNotMatch(m.toasts.at(-1), DESPUES, 'lo de B no se confunde con lo guardado en A');
+});
+
+const SEGUIDO = { stock: ['9', '95'], descripcion: ['primera', 'primera y sigo'] };
+const datosDe = (campo, valor) => ({ [campo]: campo === 'stock' ? Number(valor) : valor });
+for (const [campo, [mandado, seguido]] of Object.entries(SEGUIDO)) {
+  /** Manda `mandado`, y mientras se guarda deja el campo en `despues`. */
+  const guardarEscribiendo = async (m, despues) => {
+    escribir(m, campo, mandado);
+    const soltar = m.retener('MLA1');
+    const guardando = m.panel.accion(campo, datosDe(campo, mandado));
+    await tick();
+    escribir(m, campo, despues);
+    soltar();
+    await guardando;
+  };
+
+  await testA(`panel: lo que se sigue escribiendo en ${campo} mientras se guarda no se reemplaza y queda sin guardar`, async () => {
+    const casos = [['varios talles', () => ({}), segA], ['una sola', () => ({ fichas: { A: unaA(), B: fichaB() } }), segUnaA]];
+    for (const [caso, opciones, seg] of casos) {
+      const m = montarAvisoSobrePanel(opciones());
+      await abrirCon(m, regA, seg());
+      await guardarEscribiendo(m, seguido);
+      assert.equal(loQueDice(m, campo), seguido, caso);
+      assert.equal(m.panel.sinGuardar(), true, caso);
+      assert.match(m.toasts.at(-1), DESPUES, caso);
+      assert.equal(await m.tocarB(), false, caso);
+      if (campo === 'descripcion') assert.equal(m.borradores().at(-1).cuerpo.publicacion.descripcion, mandado, 'el borrador queda con lo que se guardó');
+      // lo guardado es lo que se mandó; y guardar lo nuevo también lo resuelve
+      escribir(m, campo, mandado);
+      assert.equal(m.panel.sinGuardar(), false, `${caso}: lo guardado es lo que se mandó`);
+      escribir(m, campo, seguido);
+      await m.panel.accion(campo, datosDe(campo, seguido));
+      assert.deepEqual([loQueDice(m, campo), m.panel.sinGuardar()], [seguido, false], caso);
+      assert.doesNotMatch(m.toasts.at(-1), DESPUES, caso);
+    }
+  });
+
+  await testA(`panel: seguir escribiendo en ${campo} con guardado parcial o fallido deja lo escrito, sin guardar`, async () => {
+    for (const fallan of [['MLA2'], ['MLA1', 'MLA2', 'MLA3']]) {
+      const m = montarAvisoSobrePanel({ fallan });
+      await abrirCon(m, regA, segA());
+      await guardarEscribiendo(m, seguido);
+      assert.deepEqual([loQueDice(m, campo), m.panel.sinGuardar()], [seguido, true], `${fallan.length} fallo(s)`);
+      assert.match(m.toasts.at(-1), /No se pudo/);
+    }
+  });
+
+  await testA(`panel: volver al valor de antes en ${campo} mientras se guarda el nuevo queda sin guardar`, async () => {
+    const m = montarAvisoSobrePanel();
+    await abrirCon(m, regA, segA());
+    const antes = loQueDice(m, campo);
+    await guardarEscribiendo(m, antes);
+    assert.deepEqual([loQueDice(m, campo), m.panel.sinGuardar()], [antes, true]);
+  });
+
+  await testA(`panel: reabrir la misma publicación con ${campo} guardándose muestra lo guardado, salvo que se haya escrito de nuevo`, async () => {
+    for (const tocado of [false, true]) {
+      const m = montarAvisoSobrePanel();
+      await abrirCon(m, regA, segA());
+      escribir(m, campo, mandado);
+      const soltar = m.retener('MLA1');
+      const guardando = m.panel.accion(campo, datosDe(campo, mandado));
+      await tick();
+      const soltarFicha = m.retener('ficha:A');
+      await m.panel.abrir(regA);
+      if (tocado) escribir(m, campo, seguido);
+      soltar();
+      await guardando;
+      soltarFicha();
+      await tick();
+      assert.deepEqual([loQueDice(m, campo), m.panel.sinGuardar()], [tocado ? seguido : mandado, tocado], tocado ? 'tocado' : 'sin tocar');
+    }
+  });
+}
+
+await testA('panel: si la respuesta trae otro valor, se muestra cuando no se tocó el campo; si se siguió escribiendo, queda lo escrito', async () => {
+  const responde = accion => accion === 'stock' ? { estado: 'activa', precio: 1000, cantidad: 7 }
+    : accion === 'descripcion' ? { descripcion: 'limpia' } : null;
+  for (const [campo, mandado, vuelve] of [['stock', '9', '7'], ['descripcion', 'sucia', 'limpia']]) {
+    const quieto = montarAvisoSobrePanel({ responde });
+    await abrirCon(quieto, regA, segA());
+    escribir(quieto, campo, mandado);
+    await quieto.panel.accion(campo, datosDe(campo, mandado));
+    assert.deepEqual([loQueDice(quieto, campo), quieto.panel.sinGuardar()], [vuelve, false], campo);
+    const m = montarAvisoSobrePanel({ responde });
+    await abrirCon(m, regA, segA());
+    escribir(m, campo, mandado);
+    const soltar = m.retener('MLA1');
+    const guardando = m.panel.accion(campo, datosDe(campo, mandado));
+    await tick();
+    escribir(m, campo, '33');
+    soltar();
+    await guardando;
+    assert.deepEqual([loQueDice(m, campo), m.panel.sinGuardar()], ['33', true], campo);
+    assert.match(m.toasts.at(-1), DESPUES);
+    escribir(m, campo, vuelve);
+    assert.equal(m.panel.sinGuardar(), false, `${campo}: lo guardado es lo que contestó MercadoLibre`);
+  }
+});
+
+await testA('panel: el cartel vive adentro mientras el panel está abierto (todos los avisos se ven) y vuelve a su lugar al cerrarlo', async () => {
+  const m = montarAvisoSobrePanel();
+  assert.strictEqual(m.cartel.parentNode, m.pagina);
+  await abrirCon(m, regA, segA());
+  assert.strictEqual(m.cartel.parentNode, m.dialogo, 'ya al abrir: uno que estaba a la vista tampoco queda tapado');
+  const soltar = m.retener('MLA1');
+  const cambio = m.panel.accion('pausar');
+  await tick();
+  await m.panel.accion('stock', { stock: 2 });              // "Esperá a que termine el cambio anterior."
+  soltar();
+  await cambio;                                             // "Publicación pausada…"
+  await m.abrir('no-esta');                                 // "No encontré esa publicación…"
+  await m.panel.pedirCambio('precio', { precio: 6 });       // el pedido de confirmar
+  assert.equal(m.donde.length, 4);
+  assert.ok(m.donde.every(d => d === m.dialogo), 'cada aviso salió adentro del panel');
+  m.dialogo.cerrar();
+  assert.strictEqual(m.cartel.parentNode, m.pagina);
+  await m.abrir('no-esta');
+  assert.strictEqual(m.donde.at(-1), m.pagina, 'cerrado, los avisos salen en la página');
+  await abrirCon(m, regB);
+  assert.strictEqual(m.cartel.parentNode, m.dialogo);
+  m.dialogo.close();
+  await m.panel.abrir(regA);                                // se reabre antes de que llegue el "close"
+  m.dialogo.avisarCierre();
+  assert.strictEqual(m.cartel.parentNode, m.dialogo, 'un "close" atrasado no lo saca del panel abierto');
+  m.dialogo.cerrar();
+  assert.strictEqual(m.cartel.parentNode, m.pagina, 'ni lo deja atrapado después');
+  assert.equal(m.alCerrar.length, 1, 'se escucha el cierre una sola vez');
+});
+
+await testA('panel: un cambio en marcha bloquea los botones del panel pero no el «Deshacer» del cartel', async () => {
+  const m = montarPanel({ fichas: { A: fichaA() } });
+  m.botones.push({ id: 'toast-accion', disabled: false });
+  await abrirCon(m, regA, segA());
+  const soltar = m.retener('MLA1');
+  const cambio = m.panel.accion('pausar');
+  await tick();
+  assert.deepEqual(m.botones.map(b => b.disabled), [true, true, true, false]);
+  soltar();
+  await cambio;
+});
+
+test('el panel de la publicación se abre solo desde panel.js, que es quien mete el cartel', () => {
+  for (const f of ['app.js', 'avisos.js', 'ventas.js', 'importar.js', 'editor.js']) {
+    assert.doesNotMatch(readFileSync(new URL(`../${f}`, import.meta.url), 'utf8'), /\$\('pub'\)\.(showModal|show)\(|append\(cartel\)/, f);
+  }
 });
 
 console.log(`\n${n} tests en verde`);

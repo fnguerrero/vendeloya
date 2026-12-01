@@ -4336,11 +4336,11 @@ test('avisos (al tocar uno): abre esa publicación sin pisar una respuesta a med
   assert.deepEqual(AvisosVY.destinoDeAviso('?preguntas=reg-1'), { registroId: 'reg-1', resto: '' });
   assert.deepEqual(AvisosVY.destinoDeAviso('?demo=1&preguntas='), { registroId: '', resto: '?demo=1' });
   const abiertas = [], recargas = [], toasts = [], textareas = [];
-  const panel = { open: false, querySelectorAll: () => textareas };
+  const panel = { open: false, querySelectorAll: () => textareas, append() {}, addEventListener() {} };
   const pub = { reg: null, ocupado: false };
   const regs = [{ id: 'a', estado: 'publicada' }, { id: 'b', estado: 'publicada' }, { id: 'c', estado: 'borrador' }];
   const abrir = AvisosVY.crearApertura({ $: () => panel, pub, toast: t => toasts.push(t), registros: () => regs,
-    abrirPublicacion: r => abiertas.push(r.id), cargarPreguntasDe: id => recargas.push(id) });
+    abrirPublicacion: r => abiertas.push(r.id), cargarPreguntasDe: id => recargas.push(id), sinGuardar: () => false });
   abrir('a'); abrir(''); abrir('c'); abrir('no-esta');
   assert.deepEqual([abiertas, toasts.length], [['a'], 3]);
   assert.match(toasts[0], /Importar de MercadoLibre/);
@@ -4354,12 +4354,183 @@ test('avisos (al tocar uno): abre esa publicación sin pisar una respuesta a med
   assert.deepEqual([recargas.length, abiertas.length, toasts.length], [1, 2, 6]);
 });
 
+/** El panel REAL (panel.js) con el diálogo abierto y, encima, el "tocar un aviso" REAL de avisos.js. */
+function montarAvisoSobrePanel(opciones = {}) {
+  const m = montarPanel({ fichas: { A: fichaA(), B: fichaB() }, ...opciones });
+  m.historialVista.seguimiento.B = { mlId: 'MLB1', estado: 'activa', precio: 777, disponibles: 2 };
+  const abiertas = [], recargas = [], avisos = [];
+  const alCerrar = [];
+  const pagina = { append(x) { x.parentNode = pagina; } };
+  const cartel = { parentNode: pagina };
+  const dialogo = { open: true, append(x) { x.parentNode = dialogo; }, addEventListener(evento, fn) { assert.equal(evento, 'close'); alCerrar.push(fn); },
+    cerrar() { this.open = false; alCerrar.splice(0).forEach(fn => fn()); } };
+  const $ = id => id === 'pub' ? dialogo : id === 'toast' ? cartel : id === 'pub-preguntas' ? { querySelectorAll: () => [] } : m.$(id);
+  const abrir = AvisosVY.crearApertura({ $, pub: m.pub, toast: t => avisos.push(t), registros: () => [regA, regB].map(r => ({ ...r, estado: 'publicada' })),
+    sinGuardar: m.panel.sinGuardar, cargarPreguntasDe: id => recargas.push(id),
+    abrirPublicacion: async r => { abiertas.push(r.id); await m.panel.abrir(r); await tick(); } });
+  /** Toca el aviso de otra publicación y dice si se cambió a ella. */
+  const tocarB = async () => { const antes = abiertas.length; await abrir('B'); return abiertas.length > antes; };
+  return { ...m, abrir, tocarB, abiertas, recargas, avisos, dialogo, cartel, pagina, alCerrar };
+}
+const ESCRITO = { precio: '1234', stock: '9', descripcion: 'a medio escribir' };
+
+for (const [campo, valor] of Object.entries(ESCRITO)) {
+  await testA(`avisos (al tocar uno): con ${campo} sin guardar no cambia de publicación y avisa`, async () => {
+    const m = montarAvisoSobrePanel();
+    await abrirCon(m, regA, segA());
+    m.$(`pub-${campo}`).value = valor;
+    assert.equal(await m.tocarB(), false);
+    assert.equal(m.pub.reg.id, 'A');
+    assert.equal(m.$(`pub-${campo}`).value, valor, 'lo escrito sigue ahí');
+    assert.equal(m.avisos.length, 1);
+    assert.match(m.avisos[0], /sin guardar: guardalos, o cerrá esta publicación para descartarlos/);
+  });
+}
+
+await testA('avisos (al tocar uno): sin cambios abre normal, con la ficha cargada, demorada o caída (cargar los campos no es un cambio)', async () => {
+  const m = montarAvisoSobrePanel();
+  await abrirCon(m, regA, segA());
+  assert.equal(m.$('pub-descripcion').value, 'vieja A');
+  assert.equal(await m.tocarB(), true);
+  assert.equal(await (async () => { await m.abrir('A'); return m.pub.reg.id; })(), 'A', 'y de vuelta');
+  assert.deepEqual([m.abiertas, m.avisos], [['B', 'A'], []]);
+
+  const tarde = montarAvisoSobrePanel();
+  const soltar = tarde.retener('ficha:A');
+  await abrirCon(tarde, regA, segA());
+  assert.equal(tarde.panel.sinGuardar(), false, 'antes de que llegue la ficha');
+  soltar();
+  await tick();
+  assert.equal(tarde.$('pub-descripcion').value, 'vieja A');
+  assert.equal(await tarde.tocarB(), true, 'cuando llega tampoco cuenta');
+
+  const caida = montarAvisoSobrePanel({ fichaCaida: true });
+  await abrirCon(caida, regA, null);   // sin ficha ni seguimiento: precio del historial, stock vacío
+  assert.equal(await caida.tocarB(), true);
+
+  // un textarea de verdad cambia \r\n por \n al asignarle el texto: eso no es algo que haya escrito la persona
+  const saltos = montarAvisoSobrePanel({ fichas: { A: { ...fichaA(), publicacion: { descripcion: 'uno\r\ndos' } }, B: fichaB() } });
+  let texto = '';
+  Object.defineProperty(saltos.$('pub-descripcion'), 'value', { get: () => texto, set: v => { texto = String(v).replace(/\r\n?/g, '\n'); } });
+  await abrirCon(saltos, regA, segA());
+  assert.equal(saltos.$('pub-descripcion').value, 'uno\ndos');
+  assert.equal(await saltos.tocarB(), true);
+});
+
+await testA('avisos (al tocar uno): después de guardar abre normal (con varios talles y con una sola publicación)', async () => {
+  const unaSola = { A: { ...fichaA(), ml: { items: [{ id: 'MLA1' }] } }, B: fichaB() };
+  const casos = [['varios talles', {}, segA()], ['una sola', { fichas: unaSola }, { mlId: 'MLA1', estado: 'activa', precio: 1000, disponibles: 5 }]];
+  for (const [caso, opciones, seg] of casos) {
+    for (const [campo, valor] of Object.entries(ESCRITO)) {
+      const m = montarAvisoSobrePanel(opciones);
+      await abrirCon(m, regA, seg);
+      m.$(`pub-${campo}`).value = valor;
+      await m.panel.accion(campo, { [campo]: campo === 'descripcion' ? valor : Number(valor) });
+      assert.equal(await m.tocarB(), true, `${caso}: ${campo} guardado`);
+    }
+  }
+  // la descripción vuelve limpia de MercadoLibre: lo que queda en el campo es lo guardado
+  const limpia = montarAvisoSobrePanel();
+  await abrirCon(limpia, regA, segA());
+  limpia.$('pub-descripcion').value = '  nueva  ';
+  await limpia.panel.accion('descripcion', { descripcion: '  nueva  ' });
+  assert.equal(limpia.$('pub-descripcion').value, 'nueva');
+  assert.equal(await limpia.tocarB(), true);
+});
+
+await testA('avisos (al tocar uno): guardar un campo no da por guardados los otros, ni un guardado que falló (todo o parte)', async () => {
+  const otro = montarAvisoSobrePanel();
+  await abrirCon(otro, regA, segA());
+  otro.$('pub-descripcion').value = 'a medio escribir';
+  otro.$('pub-precio').value = '1234';
+  await otro.panel.accion('precio', { precio: 1234 });
+  assert.equal(await otro.tocarB(), false, 'la descripción sigue pendiente');
+  await otro.panel.accion('pausar');
+  assert.equal(await otro.tocarB(), false, 'pausar no guarda nada de lo escrito');
+
+  for (const fallan of [['MLA1', 'MLA2', 'MLA3'], ['MLA2']]) {
+    for (const [campo, valor] of Object.entries(ESCRITO)) {
+      const m = montarAvisoSobrePanel({ fallan });
+      await abrirCon(m, regA, segA());
+      m.$(`pub-${campo}`).value = valor;
+      await m.panel.accion(campo, { [campo]: campo === 'descripcion' ? valor : Number(valor) });
+      assert.equal(await m.tocarB(), false, `${campo} con ${fallan.length} fallo(s)`);
+    }
+  }
+});
+
+await testA('avisos (al tocar uno): lo escrito mientras se guarda sigue pendiente, y el guardado de A no toca lo pendiente de B', async () => {
+  const m = montarAvisoSobrePanel();
+  await abrirCon(m, regA, segA());
+  m.$('pub-precio').value = '1234';
+  const soltar = m.retener('MLA2');
+  const guardando = m.panel.accion('precio', { precio: 1234 });
+  await tick();
+  m.$('pub-precio').value = '12345';   // siguió escribiendo
+  soltar();
+  await guardando;
+  assert.equal(await m.tocarB(), false);
+
+  const n = montarAvisoSobrePanel();
+  await abrirCon(n, regA, segA());
+  const soltarA = n.retener('MLA2');
+  const deA = n.panel.accion('precio', { precio: 1234 });
+  await tick();
+  await n.panel.abrir(regB);
+  await tick();
+  soltarA();
+  await deA;
+  assert.equal(n.panel.sinGuardar(), false, 'B está como se cargó');
+  n.$('pub-precio').value = '888';
+  assert.equal(n.panel.sinGuardar(), true);
+});
+
+await testA('avisos (al tocar uno): descartar (volver al valor de antes, o cerrar la publicación) deja abrir normal', async () => {
+  const m = montarAvisoSobrePanel();
+  await abrirCon(m, regA, segA());
+  for (const [campo, valor] of Object.entries(ESCRITO)) {
+    const antes = m.$(`pub-${campo}`).value;
+    m.$(`pub-${campo}`).value = valor;
+    m.$(`pub-${campo}`).value = antes;
+  }
+  assert.equal(await m.tocarB(), true, 'volvió al valor de antes');
+  m.$('pub-precio').value = '1234';
+  m.dialogo.cerrar();   // cerró la publicación: lo escrito se descartó a propósito
+  await m.abrir('A');
+  assert.equal(m.pub.reg.id, 'A');
+  m.dialogo.open = true;
+  assert.equal(await m.tocarB(), true, 'y la recién abierta no arrastra nada');
+  assert.deepEqual(m.avisos, []);
+});
+
+await testA('avisos (al tocar uno): con el panel abierto el cartel se ve (va adentro del diálogo) y al cerrarlo vuelve a su lugar', async () => {
+  const m = montarAvisoSobrePanel();
+  await abrirCon(m, regA, segA());
+  m.$('pub-precio').value = '1234';
+  await m.tocarB();
+  assert.strictEqual(m.cartel.parentNode, m.dialogo);
+  await m.tocarB();   // un segundo aviso no lo deja perdido adentro
+  assert.equal(m.alCerrar.length, 1);
+  m.dialogo.cerrar();
+  assert.strictEqual(m.cartel.parentNode, m.pagina);
+});
+
+await testA('avisos (al tocar uno): el de la misma publicación que se edita recarga las preguntas sin tocar lo escrito', async () => {
+  const m = montarAvisoSobrePanel();
+  await abrirCon(m, regA, segA());
+  for (const [campo, valor] of Object.entries(ESCRITO)) m.$(`pub-${campo}`).value = valor;
+  await m.abrir('A');
+  assert.deepEqual([m.recargas, m.abiertas, m.avisos], [['A'], [], []]);
+  for (const [campo, valor] of Object.entries(ESCRITO)) assert.equal(m.$(`pub-${campo}`).value, valor);
+});
+
 test('avisos está cableado: index.html, app.js, sw.js y wrangler.toml', () => {
   const lee = f => readFileSync(new URL(f, import.meta.url), 'utf8');
   const html = lee('../index.html'), sw = lee('../sw.js'), front = lee('../avisos.js');
   for (const id of ['avisos-estado', 'avisos-activar', 'avisos-desactivar', 'avisos-probar', 'avisos-mensaje']) assert.equal(html.split(`id="${id}"`).length, 2, id);
   assert.ok(html.indexOf('src="avisos.js') > 0 && html.indexOf('src="avisos.js') < html.indexOf('src="app.js'));
-  assert.ok(sw.includes("'avisos.js?v=1'"));
+  assert.match(sw, /'avisos\.js\?v=\d+'/);
+  assert.ok(fuenteApp.includes('sinGuardar: panel.sinGuardar'), 'tocar un aviso mira lo que está sin guardar en el panel');
   for (const [id, fn] of [['avisos-activar', 'activar'], ['avisos-desactivar', 'desactivar'], ['avisos-probar', 'probar']]) {
     assert.ok(fuenteApp.includes(`$('${id}').addEventListener('click', avisosPush.${fn});`), id);
   }

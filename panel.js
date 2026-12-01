@@ -67,6 +67,14 @@
       return idsDeAlcance(itemsDelPanel(), $('pub-alcance').value, pub.seg?.mlId || pub.reg?.mlId);
     }
 
+    /* ---- lo escrito y no guardado ---- */
+    const cargado = {};     // por campo, lo que puso la app o lo último que se guardó: si difiere, hay algo sin guardar
+    function cargar(campo, valor) {
+      $(`pub-${campo}`).value = valor;
+      cargado[campo] = $(`pub-${campo}`).value;   // como lo deja el navegador (un textarea cambia los saltos de línea)
+    }
+    const sinGuardar = () => ['precio', 'stock', 'descripcion'].some(c => $(`pub-${c}`).value !== cargado[c]);
+
     /* ---- pintar ---- */
 
     function pintarTalles() {
@@ -110,11 +118,11 @@
       $('pub-ver').href = r.permalink || '#';
       $('pub-ver').hidden = !r.permalink;
       $('pub-copiar').hidden = !r.permalink;
-      $('pub-precio').value = miles(pub.seg?.precio || r.precio);
+      cargar('precio', miles(pub.seg?.precio || r.precio));
       // El stock que se muestra es el del primer ítem, no la suma de los talles; al cambiarlo se aplica a lo que se elija en "Aplicar a".
       const primero = pub.seg?.talles?.[0] || pub.seg;
-      $('pub-stock').value = primero?.disponibles ? String(primero.disponibles) : '';
-      $('pub-descripcion').value = '';
+      cargar('stock', primero?.disponibles ? String(primero.disponibles) : '');
+      cargar('descripcion', '');
       pub.ficha = null;
       pub.items = [];
       // Siempre se arranca en "Todos los talles": una elección vieja ("Solo 41") no puede seguir rigiendo con la caja oculta.
@@ -134,7 +142,7 @@
         const reg = await api(`/api/registros/${encodeURIComponent(registroId)}`);
         if (pub.reg?.id !== registroId) return;   // mientras tanto abrieron otra
         pub.ficha = reg;
-        $('pub-descripcion').value = reg.publicacion?.descripcion || '';
+        cargar('descripcion', reg.publicacion?.descripcion || '');
         pub.items = reg.ml?.items || [];
         pintarTalles();
       } catch { /* sin la ficha igual se puede cambiar precio, estado y stock */ }
@@ -166,8 +174,13 @@
         const { hechos, fallos } = await aplicarEnCadaItem(ids, rotulos, id => api(`/api/publicaciones/${id}`, { accion: nombre, ...datos }));
         if (!hechos.length) { toast(textoResultado(nombre, ids.length, fallos)); return; }
         const res = hechos[0].res;
+        // Guardado en todo lo elegido: deja de estar pendiente. Si algo falló, lo escrito sigue haciendo falta para reintentar.
+        const guardado = abierta() && !fallos.length;
+        if (guardado && nombre === 'precio') cargado.precio = miles(datos.precio);
+        if (guardado && nombre === 'stock') cargado.stock = String(res.cantidad ?? datos.stock);
         if (nombre === 'descripcion') {
           if (abierta()) $('pub-descripcion').value = res.descripcion ?? $('pub-descripcion').value;   // ya limpia, como quedó en MercadoLibre
+          if (guardado) cargado.descripcion = $('pub-descripcion').value;
           // El borrador guardado también queda con la descripción nueva (si no, "Republicar" o reabrir mostraría la vieja).
           if (ficha?.publicacion) {
             try { await api(`/api/registros/${r.id}`, { publicacion: { ...ficha.publicacion, descripcion: res.descripcion } }, 'PUT'); ficha.publicacion.descripcion = res.descripcion; }
@@ -208,7 +221,7 @@
       toast('Esperá a que termine el cambio.');
     }
 
-    return { abrir, cargarFicha, accion, pedirCambio, itemsDelPanel, idsDelPanel, pintarTalles, pintar, tocarVendida, desarmarVendida, alCancelar, alCambiarAlcance: desarmarVendida };
+    return { abrir, cargarFicha, accion, pedirCambio, itemsDelPanel, idsDelPanel, pintarTalles, pintar, tocarVendida, desarmarVendida, alCancelar, alCambiarAlcance: desarmarVendida, sinGuardar };
   }
 
   const api = { crearPanelPublicacion };

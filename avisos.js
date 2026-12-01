@@ -170,10 +170,19 @@
     return { registroId, resto: resto ? `?${resto}` : '' };
   }
 
-  /** `d`: $, pub (el estado del panel), toast, abrirPublicacion, cargarPreguntasDe, registros(). */
+  /** `d`: $, pub (el estado del panel), toast, abrirPublicacion, cargarPreguntasDe, sinGuardar(), registros(). */
   function crearApertura(d) {
     const { $, pub, toast } = d;
     const escribiendo = () => [...$('pub-preguntas').querySelectorAll('textarea')].some(t => t.value.trim());
+    /* El panel es un diálogo modal y tapa lo que quede afuera: con él abierto, el cartel va adentro hasta que se cierre. */
+    const avisarEnPanel = texto => {
+      const panel = $('pub'), cartel = $('toast'), lugar = cartel.parentNode;
+      if (lugar !== panel) {
+        panel.append(cartel);
+        panel.addEventListener('close', () => lugar.append(cartel), { once: true });
+      }
+      toast(texto);
+    };
     return function abrir(registroId) {
       const r = d.registros().find(x => x.id === registroId && x.estado === 'publicada');
       if (!r) {
@@ -183,8 +192,10 @@
       }
       if ($('pub').open) {
         // Con una respuesta a medio escribir o un cambio en marcha no se pisa nada.
-        if (pub.ocupado || escribiendo()) { toast('Llegó una pregunta nueva: terminá con esta y volvé a abrir la publicación.'); return; }
-        if (pub.reg?.id === r.id) return d.cargarPreguntasDe(r.id);
+        if (pub.ocupado || escribiendo()) { avisarEnPanel('Llegó una pregunta nueva: terminá con esta y volvé a abrir la publicación.'); return; }
+        if (pub.reg?.id === r.id) return d.cargarPreguntasDe(r.id);   // solo las preguntas: precio, stock y descripción quedan
+        // Pasar a otra publicación pisaría lo escrito acá.
+        if (d.sinGuardar()) { avisarEnPanel('Llegó una pregunta nueva y acá hay cambios sin guardar: guardalos, o cerrá esta publicación para descartarlos, y después abrí la otra.'); return; }
       }
       return d.abrirPublicacion(r);
     };

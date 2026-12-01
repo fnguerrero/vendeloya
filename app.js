@@ -2797,7 +2797,7 @@ $('avisos-probar').addEventListener('click', avisosPush.probar);
 
 /* A dónde lleva tocar un aviso: el panel de esa publicación, que muestra sus preguntas. */
 const abrirDesdeAviso = AvisosVY.crearApertura({
-  $, pub, toast, abrirPublicacion, cargarPreguntasDe, registros: () => historialVista.registros
+  $, pub, toast, abrirPublicacion, cargarPreguntasDe, sinGuardar: panel.sinGuardar, registros: () => historialVista.registros
 });
 if ('serviceWorker' in navigator && !DEMO) {
   navigator.serviceWorker.addEventListener('message', async e => {

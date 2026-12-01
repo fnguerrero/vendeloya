@@ -4818,4 +4818,10 @@ test('el panel de la publicación se abre solo desde panel.js, que es quien mete
   }
 });
 
+test('el cartel adentro del panel no captura toques (el segundo toque llega al botón de abajo) salvo en «Deshacer»', () => {
+  const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
+  assert.match(css, /^dialog \.toast \{ pointer-events: none; \}/m);
+  assert.match(css, /^dialog \.toast button \{ pointer-events: auto; \}/m);
+});
+
 console.log(`\n${n} tests en verde`);

@@ -325,6 +325,9 @@ dialog.ventas h3 { margin: 16px 0 6px; font-size: 1rem; }
   background: #333; color: #fff; box-shadow: 0 4px 12px rgba(0, 0, 0, .25); font-size: .9rem;
 }
 .toast button { background: none; border: 0; color: var(--amarillo); font: inherit; font-weight: 800; cursor: pointer; }
+/* Adentro de un panel puede quedar encima del botón que pide tocar otra vez: el toque pasa de largo, salvo en "Deshacer". */
+dialog .toast { pointer-events: none; }
+dialog .toast button { pointer-events: auto; }
 
 dialog { border: 0; border-radius: var(--radio); padding: 20px; max-width: min(420px, calc(100vw - 32px)); background: var(--tarjeta); color: var(--texto); box-shadow: 0 8px 24px rgba(0, 0, 0, .25); }
 dialog::backdrop { background: rgba(0, 0, 0, .45); }

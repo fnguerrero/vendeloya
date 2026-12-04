@@ -1886,7 +1886,7 @@ const tick = () => new Promise(r => setTimeout(r, 0));
  * y asignar un valor que no existe lo vacía), una API falsa que anota cada llamada (y puede fallar o quedarse esperando por ítem),
  * y un reloj controlable. Devuelve todo lo que hace falta para mirar qué pasó.
  */
-function montarPanel({ fichas = {}, fichaCaida = false, fallan = [], seguimientoNuevo = () => ({}), responde = () => null } = {}) {
+function montarPanel({ fichas = {}, fichaCaida = false, fallan = [], seguimientoNuevo = () => ({}), responde = () => null, preguntas = [] } = {}) {
   const elementos = new Map();
   class Select {
     constructor() { this.opciones = []; this._v = ''; }
@@ -1918,11 +1918,19 @@ function montarPanel({ fichas = {}, fichaCaida = false, fallan = [], seguimiento
   const historialVista = { registros: [], seguimiento: {} };
   const reloj = { t: 100000 };
   const pub = { reg: null, seg: null, preguntas: [], ficha: null, items: [], ocupado: false };
+  const servidor = { preguntas };    // lo que MercadoLibre tiene sin responder (de todas las publicaciones)
+  const preguntasEnVuelo = [];       // los pedidos que se quedaron esperando (con retenerPreguntas), en el orden en que salieron
+  let retienePreguntas = false;
+  const dibujadas = [];              // los ids de lo que se dibujó en la lista de preguntas, cada vez
+  const pedirPreguntas = () => retienePreguntas
+    ? new Promise((ok, mal) => preguntasEnVuelo.push({ llega: () => ok({ preguntas: servidor.preguntas }), cae: mensaje => mal(new Error(mensaje)) }))
+    : Promise.resolve({ preguntas: servidor.preguntas });
   const respuestaDe = (accion, cuerpo, id) => accion === 'precio' ? { estado: 'activa', precio: cuerpo.precio, cantidad: 5 }
     : accion === 'stock' ? { estado: 'activa', precio: 1000, cantidad: cuerpo.stock }
     : accion === 'descripcion' ? { descripcion: cuerpo.descripcion.trim() }
     : { estado: accion === 'pausar' ? 'pausada' : accion === 'reactivar' ? 'activa' : 'vendida', precio: 1000, cantidad: 5 };
   const api = async (ruta, cuerpo, metodo) => {
+    if (ruta === '/api/preguntas') return pedirPreguntas();   // no figura en `llamadas`: no cambia lo que miran los demás tests
     llamadas.push({ ruta, metodo: metodo || (cuerpo ? 'POST' : 'GET'), cuerpo });
     let m;
     if ((m = /^\/api\/registros\/([^/]+)$/.exec(ruta))) {
@@ -1944,7 +1952,7 @@ function montarPanel({ fichas = {}, fichaCaida = false, fallan = [], seguimiento
     historialVista, cargarSeguimiento: async (_registros, _forzar) => { llamadas.push({ ruta: 'cargarSeguimiento' }); Object.assign(historialVista.seguimiento, seguimientoNuevo(historialVista)); },
     dibujarTalles: (_lista, items) => { llamadas.push({ ruta: 'dibujarTalles', n: items.length }); },
     dibujarHistorial: () => { llamadas.push({ ruta: 'dibujarHistorial' }); },
-    cargarPreguntasDe: async () => {},
+    dibujarPreguntas: () => { dibujadas.push(pub.preguntas.map(q => q.id)); },
     rotuloDe: v => [v.talle, v.color].filter(Boolean).join(' · '),
     opcion: (texto, valor) => ({ text: texto, value: valor }),
     idsDeAlcance: front.idsDeAlcance, aplicarEnCadaItem: front.aplicarEnCadaItem, textoResultado: front.textoResultado,
@@ -1954,7 +1962,7 @@ function montarPanel({ fichas = {}, fichaCaida = false, fallan = [], seguimiento
   const puts = () => llamadas.filter(l => /^\/api\/publicaciones\//.test(l.ruta ?? ''));
   const borradores = () => llamadas.filter(l => l.metodo === 'PUT' && /^\/api\/registros\//.test(l.ruta ?? ''));
   return { panel, pub, $, llamadas, toasts, historialVista, reloj, botones, retener, puts, ids: () => puts().map(l => l.ruta.split('/').pop()),
-    borradores, pagina, alCerrar, donde };
+    borradores, pagina, alCerrar, donde, servidor, dibujadas, preguntasEnVuelo, retenerPreguntas: () => { retienePreguntas = true; } };
 }
 /** Un registro con varios talles: lo que trae el historial (r), su seguimiento (seg) y su ficha completa. */
 const talles3 = [{ id: 'MLA1', talle: '40' }, { id: 'MLA2', talle: '41' }, { id: 'MLA3', talle: '42' }];
@@ -4810,6 +4818,111 @@ await testA('panel: un cambio en marcha bloquea los botones del panel pero no el
   assert.deepEqual(m.botones.map(b => b.disabled), [true, true, true, false]);
   soltar();
   await cambio;
+});
+
+/* ---------- panel: la lista de preguntas que llega tarde (GET /api/preguntas) ---------- */
+
+const FECHA_PREGUNTA = '2026-12-01T10:00:00Z';
+const preguntasDeML = () => [
+  { id: 'qa1', registroId: 'A', texto: '¿Tenés el 41?', fecha: FECHA_PREGUNTA },
+  { id: 'qa2', registroId: 'A', texto: '¿Hacés envíos?', fecha: FECHA_PREGUNTA },
+  { id: 'qb1', registroId: 'B', texto: '¿Cuántas RPM tiene?', fecha: FECHA_PREGUNTA }
+];
+/** El panel real con las preguntas demoradas: cada pedido a /api/preguntas queda esperando hasta que el test lo suelta. */
+function conPreguntasDemoradas() {
+  const m = montarPanel({ fichas: { A: fichaA(), B: fichaB() }, preguntas: preguntasDeML() });
+  m.retenerPreguntas();
+  m.historialVista.seguimiento.B = { mlId: 'MLB1', estado: 'activa', precio: 777, disponibles: 2 };
+  return m;
+}
+const idsDePreguntas = m => m.pub.preguntas.map(q => q.id);
+const cargandoPreguntas = m => !m.$('pub-preguntas-cargando').hidden;
+
+const CAMBIOS_DE_PUBLICACION = [
+  ['cerró A y abrió B', m => m.$('pub').cerrar()],
+  ['pasó de A a B sin cerrar (tocar un aviso de otra publicación)', () => {}]
+];
+for (const [como, cambio] of CAMBIOS_DE_PUBLICACION) {
+  for (const llegaPrimero of ['la de A', 'la de B']) {
+    await testA(`panel (preguntas tardías): ${como} antes de que lleguen las de A: las de A no aparecen en B (llega primero ${llegaPrimero})`, async () => {
+      const m = conPreguntasDemoradas();
+      const abriendoA = m.panel.abrir(regA);
+      await tick();
+      cambio(m);
+      const abriendoB = m.panel.abrir(regB);
+      await tick();
+      assert.equal(m.pub.reg.id, 'B');
+      assert.equal(m.preguntasEnVuelo.length, 2, 'salió un pedido por cada apertura');
+      const [deA, deB] = m.preguntasEnVuelo;
+      if (llegaPrimero === 'la de A') {
+        deA.llega();
+        await tick();
+        assert.deepEqual([m.dibujadas, idsDePreguntas(m), cargandoPreguntas(m)], [[], [], true], 'lo de A ni se dibuja ni da por cargado lo de B');
+        deB.llega();
+      } else {
+        deB.llega();
+        await tick();
+        assert.deepEqual([m.dibujadas, idsDePreguntas(m)], [[['qb1']], ['qb1']]);
+        deA.llega();
+      }
+      await Promise.all([abriendoA, abriendoB]);
+      assert.deepEqual([m.dibujadas, idsDePreguntas(m), cargandoPreguntas(m), m.toasts], [[['qb1']], ['qb1'], false, []], 'B queda con solo las suyas, dibujadas una vez');
+    });
+  }
+}
+
+await testA('panel (preguntas tardías): el pedido de A que falla cuando ya está B no vacía la lista de B ni avisa', async () => {
+  const m = conPreguntasDemoradas();
+  const abriendoA = m.panel.abrir(regA);
+  await tick();
+  m.$('pub').cerrar();
+  const abriendoB = m.panel.abrir(regB);
+  await tick();
+  m.preguntasEnVuelo[1].llega();
+  await abriendoB;
+  m.preguntasEnVuelo[0].cae('sin red');
+  await abriendoA;
+  assert.deepEqual([m.dibujadas, idsDePreguntas(m), cargandoPreguntas(m), m.toasts], [[['qb1']], ['qb1'], false, []]);
+});
+
+await testA('panel (preguntas tardías): con el panel cerrado, la respuesta (o el error) que llega no dibuja ni avisa', async () => {
+  for (const resultado of ['llega', 'cae']) {
+    const m = conPreguntasDemoradas();
+    const abriendo = m.panel.abrir(regA);
+    await tick();
+    m.$('pub').cerrar();
+    m.preguntasEnVuelo[0][resultado]('sin red');
+    await abriendo;
+    assert.deepEqual([m.dibujadas, m.pub.preguntas, m.toasts], [[], [], []], resultado);
+  }
+});
+
+await testA('panel (preguntas): el caso normal sigue igual: la abierta muestra solo las suyas, se recargan al tocar un aviso y un error se avisa', async () => {
+  const m = montarPanel({ fichas: { A: fichaA(), B: fichaB() }, preguntas: preguntasDeML() });
+  await abrirCon(m, regA, segA());
+  assert.deepEqual([m.dibujadas, idsDePreguntas(m), cargandoPreguntas(m), m.toasts], [[['qa1', 'qa2']], ['qa1', 'qa2'], false, []]);
+  // entra una pregunta nueva y se recarga solo eso, con el panel abierto en la misma publicación
+  m.servidor.preguntas.push({ id: 'qa3', registroId: 'A', texto: '¿Viene en negro?', fecha: FECHA_PREGUNTA });
+  await m.panel.cargarPreguntasDe('A');
+  assert.deepEqual([m.dibujadas.at(-1), idsDePreguntas(m)], [['qa1', 'qa2', 'qa3'], ['qa1', 'qa2', 'qa3']]);
+  // abierta la B, trae solo las suyas
+  await abrirCon(m, regB);
+  assert.deepEqual([m.dibujadas.at(-1), idsDePreguntas(m), cargandoPreguntas(m)], [['qb1'], ['qb1'], false]);
+  // y un error del pedido de la que está abierta sí se avisa, y la lista queda vacía
+  m.retenerPreguntas();
+  const recargando = m.panel.cargarPreguntasDe('B');
+  await tick();
+  assert.equal(cargandoPreguntas(m), true);
+  m.preguntasEnVuelo[0].cae('sin red');
+  await recargando;
+  assert.deepEqual([m.dibujadas.at(-1), idsDePreguntas(m), cargandoPreguntas(m), m.toasts], [[], [], false, ['No se pudieron traer las preguntas: sin red']]);
+});
+
+test('las preguntas del panel se traen desde panel.js (el código que se prueba) y app.js solo las dibuja', () => {
+  assert.doesNotMatch(fuenteApp, /function cargarPreguntasDe/, 'app.js no tiene su propia copia');
+  assert.doesNotMatch(fuenteApp, /api\('\/api\/preguntas'\)/);
+  assert.match(fuenteApp, /crearPanelPublicacion\(\{[\s\S]*?dibujarHistorial, dibujarPreguntas,/, 'el panel recibe cómo dibujar la lista');
+  assert.match(fuenteApp, /cargarPreguntasDe: panel\.cargarPreguntasDe/, 'tocar un aviso recarga con la del panel');
 });
 
 test('el panel de la publicación se abre solo desde panel.js, que es quien mete el cartel', () => {

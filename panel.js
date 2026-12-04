@@ -7,7 +7,7 @@
   'use strict';
 
   function crearPanelPublicacion(d) {
-    const { pub, $, api, toast, miles, ESTADOS, historialVista, cargarSeguimiento, dibujarTalles, dibujarHistorial, cargarPreguntasDe,
+    const { pub, $, api, toast, miles, ESTADOS, historialVista, cargarSeguimiento, dibujarTalles, dibujarHistorial, dibujarPreguntas,
       rotuloDe, opcion, idsDeAlcance, aplicarEnCadaItem, textoResultado } = d;
     const ahora = d.ahora || Date.now;
     const MS_CONFIRMAR = 6000;
@@ -171,6 +171,29 @@
       } catch { /* sin la ficha igual se puede cambiar precio, estado y stock */ }
     }
 
+    /**
+     * Las preguntas sin responder de ESTA publicación (MercadoLibre manda las de todas y acá se filtran). La respuesta llega
+     * cuando llega: si para entonces el panel se cerró o pasó a otra publicación, es de lo que ya no se ve y se descarta
+     * (ni se dibuja, ni pisa la lista de la que está abierta, ni avisa de un error que ya no importa).
+     */
+    async function cargarPreguntasDe(registroId) {
+      $('pub-preguntas').replaceChildren();
+      $('pub-preguntas-vacio').hidden = true;
+      $('pub-preguntas-cargando').hidden = false;
+      const vigente = () => $('pub').open && pub.reg?.id === registroId;
+      try {
+        const { preguntas } = await api('/api/preguntas');
+        if (!vigente()) return;
+        pub.preguntas = preguntas.filter(q => q.registroId === registroId);
+      } catch (e) {
+        if (!vigente()) return;
+        pub.preguntas = [];
+        toast(`No se pudieron traer las preguntas: ${e.message}`);
+      }
+      $('pub-preguntas-cargando').hidden = true;
+      dibujarPreguntas();
+    }
+
     /** La descripción de la ficha va al campo, salvo que ya se haya escrito ahí: eso no se pisa y queda sin guardar. */
     function llegaDescripcion(texto) {
       const campo = $('pub-descripcion');
@@ -267,7 +290,7 @@
       toast('Esperá a que termine el cambio.');
     }
 
-    return { abrir, cargarFicha, accion, pedirCambio, itemsDelPanel, idsDelPanel, pintarTalles, pintar, tocarVendida, desarmarVendida, alCancelar, alCambiarAlcance: desarmarVendida, sinGuardar };
+    return { abrir, cargarFicha, cargarPreguntasDe, accion, pedirCambio, itemsDelPanel, idsDelPanel, pintarTalles, pintar, tocarVendida, desarmarVendida, alCancelar, alCambiarAlcance: desarmarVendida, sinGuardar };
   }
 
   const api = { crearPanelPublicacion };

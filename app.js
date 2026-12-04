@@ -2291,28 +2291,14 @@ $('listo-historial').addEventListener('click', () => {
 // El estado del panel de una publicación; la lógica (abrir, cambiar, a qué talles va) está en panel.js.
 const pub = { reg: null, seg: null, preguntas: [], ficha: null, items: [], ocupado: false };
 const panel = crearPanelPublicacion({
-  pub, $, api: (...a) => api(...a), toast, miles, ESTADOS, historialVista, cargarSeguimiento, dibujarTalles, dibujarHistorial, cargarPreguntasDe,
+  pub, $, api: (...a) => api(...a), toast, miles, ESTADOS, historialVista, cargarSeguimiento, dibujarTalles, dibujarHistorial, dibujarPreguntas,
   rotuloDe: v => rotuloDe(v), opcion: (texto, valor) => new Option(texto, valor),
   idsDeAlcance, aplicarEnCadaItem, textoResultado
 });
 const abrirPublicacion = panel.abrir;
 const accionPublicacion = panel.accion;
 
-async function cargarPreguntasDe(registroId) {
-  $('pub-preguntas').replaceChildren();
-  $('pub-preguntas-vacio').hidden = true;
-  $('pub-preguntas-cargando').hidden = false;
-  try {
-    const { preguntas } = await api('/api/preguntas');
-    pub.preguntas = preguntas.filter(q => q.registroId === registroId);
-  } catch (e) {
-    pub.preguntas = [];
-    toast(`No se pudieron traer las preguntas: ${e.message}`);
-  }
-  $('pub-preguntas-cargando').hidden = true;
-  dibujarPreguntas();
-}
-
+// Traer las preguntas (y descartar la respuesta que llega tarde) está en panel.js; acá solo se dibujan.
 function dibujarPreguntas() {
   const lista = pub.preguntas;
   $('pub-preguntas-vacio').hidden = lista.length > 0;
@@ -2797,7 +2783,7 @@ $('avisos-probar').addEventListener('click', avisosPush.probar);
 
 /* A dónde lleva tocar un aviso: el panel de esa publicación, que muestra sus preguntas. */
 const abrirDesdeAviso = AvisosVY.crearApertura({
-  $, pub, toast, abrirPublicacion, cargarPreguntasDe, sinGuardar: panel.sinGuardar, registros: () => historialVista.registros
+  $, pub, toast, abrirPublicacion, cargarPreguntasDe: panel.cargarPreguntasDe, sinGuardar: panel.sinGuardar, registros: () => historialVista.registros
 });
 if ('serviceWorker' in navigator && !DEMO) {
   navigator.serviceWorker.addEventListener('message', async e => {

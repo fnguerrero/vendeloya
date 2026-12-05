@@ -45,6 +45,15 @@ En **Ajustes → Avisos de preguntas nuevas → Activar avisos** el dispositivo 
 
 Para ponerlo en marcha: `npx wrangler deploy` dentro de `worker/` (registra el cron) y después `npx wrangler deploy --config wrangler-app.toml` desde esta carpeta.
 
+### Volver atrás con el cron
+
+Si hay que apagar el aviso de preguntas nuevas, el cron se desactiva desde la configuración de wrangler **de la API** (`worker/wrangler.toml`, el Worker `vendeloya`; `wrangler-app.toml` es solo la app y no tiene cron):
+
+1. En `worker/wrangler.toml`, en el bloque `[triggers]`, cambiar `crons = ["*/10 * * * *"]` por `crons = []`.
+2. Volver a desplegar la API: `npx wrangler deploy` dentro de `worker/`.
+
+Desde ese deploy el Worker deja de revisar las preguntas y no llegan más avisos; todo lo demás (panel, preguntas, ventas, publicar) sigue igual, y los dispositivos anotados quedan en el KV. Para volver a encenderlo, restaurar `crons = ["*/10 * * * *"]` y desplegar de nuevo: las preguntas que sigan sin responder y no se hayan avisado salen de a 5 por vuelta. El cron se puede verificar en el panel de Cloudflare, en el Worker `vendeloya`, en la sección de Cron Triggers.
+
 ### Seguridad
 
 - El token de MercadoLibre vive en KV, porque el refresh token es de un solo uso y rota en cada renovación.

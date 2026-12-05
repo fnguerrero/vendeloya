@@ -2340,9 +2340,7 @@ function dibujarPreguntas() {
       enviar.disabled = true;
       try {
         await api(`/api/preguntas/${q.id}/responder`, { texto: t });
-        pub.preguntas = pub.preguntas.filter(x => x.id !== q.id);
-        if (pub.seg) { pub.seg.preguntas = Math.max(0, (pub.seg.preguntas || 0) - 1); dibujarHistorial(historialVista.registros); }
-        dibujarPreguntas();
+        panel.preguntaRespondida(q);   // la respuesta tardó: lo que se descuenta es de la publicación contestada, no de la abierta ahora
         toast('Respuesta enviada.');
       } catch (e) {
         toast(e.message);

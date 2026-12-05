@@ -4918,6 +4918,113 @@ await testA('panel (preguntas): el caso normal sigue igual: la abierta muestra s
   assert.deepEqual([m.dibujadas.at(-1), idsDePreguntas(m), cargandoPreguntas(m), m.toasts], [[], [], false, ['No se pudieron traer las preguntas: sin red']]);
 });
 
+/* ---------- panel: contestar una pregunta mientras el panel cambia de publicación ---------- */
+
+const segConPreguntas = (extra = {}) => ({ ...segA(), preguntas: 2, ...extra });
+const segBConPreguntas = () => ({ mlId: 'MLB1', estado: 'activa', precio: 777, disponibles: 2, preguntas: 1 });
+const vecesQueSeDibujoElHistorial = m => m.llamadas.filter(l => l.ruta === 'dibujarHistorial').length;
+/** Lo que hace el botón «Enviar»: manda la respuesta (acá, una puerta que el test abre cuando quiere) y, cuando MercadoLibre la acepta, avisa al panel. */
+function contestando(m, q) {
+  let abrir; const puerta = new Promise(r => { abrir = r; });
+  const enviando = (async () => { await puerta; m.panel.preguntaRespondida(q); })();
+  return { llega: async () => { abrir(); await enviando; } };
+}
+
+await testA('panel (responder): con la misma publicación abierta, baja su contador, saca la pregunta de la lista y la vuelve a dibujar', async () => {
+  const m = montarPanel({ fichas: { A: fichaA(), B: fichaB() }, preguntas: preguntasDeML() });
+  const seg = segConPreguntas();
+  await abrirCon(m, regA, seg);
+  assert.deepEqual(idsDePreguntas(m), ['qa1', 'qa2']);
+  const antes = vecesQueSeDibujoElHistorial(m);
+  m.panel.preguntaRespondida(m.pub.preguntas[0]);
+  assert.equal(m.historialVista.seguimiento.A.preguntas, 1);
+  assert.strictEqual(m.pub.seg, seg, 'el panel y el historial siguen compartiendo el mismo seguimiento');
+  assert.deepEqual([idsDePreguntas(m), m.dibujadas.at(-1)], [['qa2'], ['qa2']]);
+  assert.equal(vecesQueSeDibujoElHistorial(m), antes + 1, 'el historial se repinta con el contador nuevo');
+});
+
+for (const [como, cambio] of [
+  ['cerró A y abrió B', m => { m.$('pub').cerrar(); return m.panel.abrir(regB); }],
+  ['pasó de A a B sin cerrar (tocó un aviso de otra publicación)', m => m.panel.abrir(regB)]
+]) {
+  await testA(`panel (responder): ${como} mientras se enviaba la respuesta: el descuento es de A y B queda como estaba`, async () => {
+    const m = montarPanel({ fichas: { A: fichaA(), B: fichaB() }, preguntas: preguntasDeML() });
+    const segB = m.historialVista.seguimiento.B = segBConPreguntas();
+    await abrirCon(m, regA, segConPreguntas());
+    const envio = contestando(m, m.pub.preguntas[0]);   // se contesta la qa1 de A…
+    await cambio(m);                                    // …y antes de que MercadoLibre responda, el panel pasa a B
+    await tick();
+    assert.strictEqual(m.pub.seg, segB);
+    const listaB = m.pub.preguntas;
+    const dibujadasAntes = m.dibujadas.length;
+    const historialAntes = vecesQueSeDibujoElHistorial(m);
+    assert.deepEqual(idsDePreguntas(m), ['qb1']);
+    await envio.llega();
+    assert.equal(m.historialVista.seguimiento.A.preguntas, 1, 'A pasó de 2 a 1');
+    assert.equal(m.historialVista.seguimiento.B.preguntas, 1, 'B no pierde una pregunta que no era suya');
+    assert.strictEqual(m.pub.seg, segB);
+    assert.strictEqual(m.pub.preguntas, listaB, 'la lista de B no se vuelve a armar');
+    assert.deepEqual(idsDePreguntas(m), ['qb1']);
+    assert.equal(m.dibujadas.length, dibujadasAntes, 'no se repinta la lista de B con lo de A');
+    assert.equal(vecesQueSeDibujoElHistorial(m), historialAntes + 1, 'el historial sí se repinta (el contador de A bajó)');
+  });
+}
+
+await testA('panel (responder): con el panel cerrado igual baja el contador de la contestada, y no dibuja ninguna lista', async () => {
+  const m = montarPanel({ fichas: { A: fichaA() }, preguntas: preguntasDeML() });
+  await abrirCon(m, regA, segConPreguntas());
+  const envio = contestando(m, m.pub.preguntas[1]);
+  m.$('pub').cerrar();
+  const dibujadasAntes = m.dibujadas.length;
+  const historialAntes = vecesQueSeDibujoElHistorial(m);
+  await envio.llega();
+  assert.equal(m.historialVista.seguimiento.A.preguntas, 1);
+  assert.equal(m.dibujadas.length, dibujadasAntes, 'nada que dibujar: el panel no está');
+  assert.equal(vecesQueSeDibujoElHistorial(m), historialAntes + 1);
+});
+
+await testA('panel (responder): si se cerró y se volvió a abrir A mientras se enviaba, sigue siendo la misma y se actualiza', async () => {
+  const m = montarPanel({ fichas: { A: fichaA() }, preguntas: preguntasDeML() });
+  await abrirCon(m, regA, segConPreguntas());
+  const envio = contestando(m, m.pub.preguntas[0]);
+  m.$('pub').cerrar();
+  await m.panel.abrir(regA);
+  await tick();
+  await envio.llega();
+  assert.equal(m.historialVista.seguimiento.A.preguntas, 1);
+  assert.deepEqual(idsDePreguntas(m), ['qa2']);
+});
+
+await testA('panel (responder): el contador no baja de 0, y una publicación sin seguimiento no rompe ni repinta el historial', async () => {
+  const m = montarPanel({ fichas: { A: fichaA(), B: fichaB() }, preguntas: preguntasDeML() });
+  await abrirCon(m, regA, segConPreguntas({ preguntas: 0 }));
+  m.panel.preguntaRespondida(m.pub.preguntas[0]);
+  assert.equal(m.historialVista.seguimiento.A.preguntas, 0);
+  await abrirCon(m, regB);                                   // B no tiene seguimiento
+  assert.equal(m.pub.seg, null);
+  const historialAntes = vecesQueSeDibujoElHistorial(m);
+  m.panel.preguntaRespondida(m.pub.preguntas[0]);
+  assert.deepEqual([idsDePreguntas(m), m.dibujadas.at(-1)], [[], []]);
+  assert.equal(vecesQueSeDibujoElHistorial(m), historialAntes, 'sin seguimiento no hay contador que repintar');
+});
+
+await testA('panel (responder): si el historial se recargó con el panel abierto, baja el del historial y también la copia que tiene el panel', async () => {
+  const m = montarPanel({ fichas: { A: fichaA() }, preguntas: preguntasDeML() });
+  const copiaDelPanel = segConPreguntas();
+  await abrirCon(m, regA, copiaDelPanel);
+  const delHistorial = segConPreguntas();
+  m.historialVista.seguimiento = { A: delHistorial };         // como hace cargarSeguimiento: reemplaza todo el objeto
+  m.panel.preguntaRespondida(m.pub.preguntas[0]);
+  assert.deepEqual([delHistorial.preguntas, copiaDelPanel.preguntas], [1, 1]);
+  assert.strictEqual(m.pub.seg, copiaDelPanel);
+});
+
+test('responder una pregunta pasa por panel.js (el código que se prueba): app.js no toca el contador ni la lista por su cuenta', () => {
+  assert.match(fuenteApp, /panel\.preguntaRespondida\(q\)/, 'el botón «Enviar» avisa al panel');
+  assert.doesNotMatch(fuenteApp, /pub\.seg\.preguntas/, 'no descuenta de la publicación abierta');
+  assert.doesNotMatch(fuenteApp, /pub\.preguntas\s*=/, 'no arma la lista del panel');
+});
+
 test('las preguntas del panel se traen desde panel.js (el código que se prueba) y app.js solo las dibuja', () => {
   assert.doesNotMatch(fuenteApp, /function cargarPreguntasDe/, 'app.js no tiene su propia copia');
   assert.doesNotMatch(fuenteApp, /api\('\/api\/preguntas'\)/);

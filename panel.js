@@ -194,6 +194,25 @@
       dibujarPreguntas();
     }
 
+    /**
+     * Ya se contestó una pregunta (MercadoLibre la aceptó). Contestar tarda, y mientras tanto el panel pudo cerrarse o pasar a
+     * otra publicación: lo que cambia es de LA publicación a la que se contestó (q.registroId), no de la que esté abierta ahora.
+     * El contador del historial baja siempre, en esa publicación; la lista del panel solo se toca (y se vuelve a dibujar) si el
+     * panel abierto sigue siendo esa.
+     */
+    function preguntaRespondida(q) {
+      const seg = historialVista.seguimiento[q.registroId];
+      const bajar = s => { s.preguntas = Math.max(0, (s.preguntas || 0) - 1); };
+      const abierta = $('pub').open && pub.reg?.id === q.registroId;
+      if (seg) bajar(seg);
+      // Si el panel tiene su propia copia del seguimiento (el historial se recargó desde que se abrió), esa también.
+      if (abierta && pub.seg && pub.seg !== seg) bajar(pub.seg);
+      if (seg) dibujarHistorial(historialVista.registros);
+      if (!abierta) return;
+      pub.preguntas = pub.preguntas.filter(x => x.id !== q.id);
+      dibujarPreguntas();
+    }
+
     /** La descripción de la ficha va al campo, salvo que ya se haya escrito ahí: eso no se pisa y queda sin guardar. */
     function llegaDescripcion(texto) {
       const campo = $('pub-descripcion');
@@ -290,7 +309,7 @@
       toast('Esperá a que termine el cambio.');
     }
 
-    return { abrir, cargarFicha, cargarPreguntasDe, accion, pedirCambio, itemsDelPanel, idsDelPanel, pintarTalles, pintar, tocarVendida, desarmarVendida, alCancelar, alCambiarAlcance: desarmarVendida, sinGuardar };
+    return { abrir, cargarFicha, cargarPreguntasDe, preguntaRespondida, accion, pedirCambio, itemsDelPanel, idsDelPanel, pintarTalles, pintar, tocarVendida, desarmarVendida, alCancelar, alCambiarAlcance: desarmarVendida, sinGuardar };
   }
 
   const api = { crearPanelPublicacion };

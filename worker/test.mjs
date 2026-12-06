@@ -4171,11 +4171,54 @@ await testA('cron: renueva el token por adelantado una sola vez; en el momento d
     });
   }
   // Falla el adelantado: el token viejo todavía sirve, así que se avisa igual y no se reintenta en la misma vuelta.
-  await conAvisos({ preguntas: [preguntaML(1)], vence: Date.now() + 12 * 60e3, ml: ruta => (ruta === '/oauth/token' ? { status: 500, cuerpo: { error: 'x' } } : null) }, async ({ anotar, vuelta }) => {
+  await conAvisos({ preguntas: [preguntaML(1)], vence: Date.now() + 12 * 60e3, ml: ruta => (ruta === '/oauth/token' ? { status: 500, cuerpo: { error: 'x' } } : null) }, async ({ mundo, anotar, vuelta }) => {
     await anotar(s);
     const r = await vuelta();
     assert.equal(r.pedidos.filter(p => p.includes('/oauth/token')).length, 1);
     assert.equal(r.enviados.length, 1);
+    // aunque se siga con el token viejo, la falla del renovado queda en el log: solo el motivo, nunca un token
+    const lineas = mundo.registrado.filter(l => l.startsWith('token: falló la renovación'));
+    assert.equal(lineas.length, 1, mundo.registrado.join(' | '));
+    assert.match(lineas[0], /MercadoLibre no dio el token: x/);
+    assert.ok(!mundo.registrado.join('\n').match(/viejo|r1|nuevo|secreto|sec\b/), 'el log no lleva tokens ni claves');
+  });
+});
+
+await testA('cron: si el KV no deja anotar las avisadas se reintenta una vez, queda en el log y los dispositivos de baja se borran igual', async () => {
+  const a = suscriptor(1), b = suscriptor(2);
+  const baja = u => (u === b.endpoint ? 410 : 201);
+  // falla una sola vez: el reintento la anota y la vuelta siguiente no repite el aviso
+  await conAvisos({ preguntas: [preguntaML(1)], push: baja }, async ({ mundo, kv, anotar, vuelta }) => {
+    await anotar(a, b);
+    const put = kv.put.bind(kv);
+    let fallas = 1;
+    kv.put = async (k, v, o) => { if (k === 'push:avisadas' && fallas-- > 0) throw new Error('KV caído'); return put(k, v, o); };
+    let r = await vuelta();
+    assert.equal(r.enviados.length, 2);
+    assert.deepEqual(JSON.parse(kv.datos.get('push:avisadas')), ['9001']);
+    assert.deepEqual(JSON.parse(kv.datos.get('push:subs')).map(x => x.endpoint), [a.endpoint], 'el dispositivo dado de baja se borró');
+    assert.equal(mundo.registrado.filter(l => l.startsWith('avisos: no se pudieron anotar')).length, 1);
+    r = await vuelta();
+    assert.equal(r.enviados.length, 0, 'anotada: no se repite');
+  });
+  // falla las dos veces: no rompe la vuelta, deja dos líneas en el log, borra igual a los de baja y avisa por única vez más en la próxima
+  await conAvisos({ preguntas: [preguntaML(1)], push: baja }, async ({ mundo, kv, anotar, vuelta }) => {
+    await anotar(a, b);
+    const put = kv.put.bind(kv);
+    let cae = true;
+    kv.put = async (k, v, o) => { if (k === 'push:avisadas' && cae) throw new Error('KV caído'); return put(k, v, o); };
+    let r = await vuelta();
+    assert.equal(r.enviados.length, 2);
+    assert.equal(kv.datos.get('push:avisadas'), undefined);
+    assert.deepEqual(JSON.parse(kv.datos.get('push:subs')).map(x => x.endpoint), [a.endpoint]);
+    const lineas = mundo.registrado.filter(l => l.startsWith('avisos: no se pudieron anotar'));
+    assert.deepEqual(lineas.map(l => /intento (\d)/.exec(l)[1]), ['1', '2']);
+    assert.ok(lineas.every(l => l.includes('KV caído')));
+    assert.ok(!mundo.registrado.some(l => l.startsWith('avisos 500')), 'no se confunde con una falla de MercadoLibre');
+    cae = false;
+    r = await vuelta();
+    assert.equal(r.enviados.length, 1, 'sin anotar, la vuelta siguiente repite el aviso (al dispositivo que queda)');
+    assert.deepEqual(JSON.parse(kv.datos.get('push:avisadas')), ['9001']);
   });
 });
 

@@ -208,6 +208,8 @@ function renovar(env, guardado) {
       await env.KV.put('ml:refresco', new Date().toISOString());
       return await env.KV.get('ml:tokens', 'json');
     } catch (e) {
+      // La falla queda en el log aunque después se use otro token (solo el motivo: ni tokens ni claves).
+      console.log('token: falló la renovación o el guardado:', e.message);
       // Otra instancia del Worker pudo renovarlo primero: si ya hay un token vigente, se usa ese.
       const otro = await env.KV.get('ml:tokens', 'json');
       if (otro && Date.now() < otro.vence) return otro;

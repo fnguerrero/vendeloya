@@ -156,6 +156,20 @@ export function avisoDePregunta(q, titulo, registroId) {
 }
 
 /**
+ * Anota las preguntas ya avisadas. Si el KV falla se reintenta una vez y el motivo queda en el log: sin anotar, la
+ * próxima vuelta repite esos avisos. Devuelve si quedaron anotadas; no tira, para no dejar sin borrar los dispositivos de baja.
+ */
+async function anotarAvisadas(env, ids) {
+  for (let intento = 1; intento <= 2; intento++) {
+    try {
+      await env.KV.put(AVISADAS, JSON.stringify([...(await avisadas(env)), ...ids].slice(-MAX_AVISADAS)));
+      return true;
+    } catch (e) { console.log('avisos: no se pudieron anotar las preguntas avisadas (intento', intento, 'de 2):', e.message); }
+  }
+  return false;
+}
+
+/**
  * Manda los avisos y anota como avisada cada pregunta que llegó al menos a un dispositivo; la que no llegó a ninguno
  * queda para la próxima vuelta. `lista` es [{ id, aviso }].
  */
@@ -172,7 +186,7 @@ export async function avisar(env, dispositivos, vapid, lista) {
       vivos = vivos.filter(s => !r.muertas.includes(s.endpoint));
     }
   }
-  if (hechas.length) await env.KV.put(AVISADAS, JSON.stringify([...(await avisadas(env)), ...hechas].slice(-MAX_AVISADAS)));
+  const anotadas = hechas.length ? await anotarAvisadas(env, hechas) : true;
   if (muertas.length) await borrar(env, muertas);
-  return { avisadas: hechas.length };
+  return { avisadas: hechas.length, anotadas };
 }

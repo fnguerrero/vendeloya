@@ -107,7 +107,7 @@ async function api(ruta, cuerpo, metodo, { keepalive = false } = {}) {
     if (res.status === 409) refrescarCuenta();
     // `incierto`: lo dice el Worker, o es un 5xx que no viene de él (un corte en el camino).
     const incierto = datos.error ? !!datos.incierto : res.status >= 500;
-    throw Object.assign(new Error(datos.error || `Error ${res.status}`), { faltan: datos.faltan, status: res.status, incierto });
+    throw Object.assign(new Error(datos.error || `Error ${res.status}`), { faltan: datos.faltan, status: res.status, incierto, enDuda: !!datos.enDuda });
   }
   return datos;
 }
@@ -1470,10 +1470,14 @@ function textoListo({ id, aviso, items = [], fallaron = [], repetidas = 0 }) {
     + (dudosas.length ? ` No sé si salieron: ${nombres(dudosas)}. Fijate en MercadoLibre antes de publicarlos aparte.` : '');
 }
 
-/** «No se publicó» solo si se sabe: sin respuesta, o con MercadoLibre cortado a mitad de camino, puede haber salido. */
+/**
+ * «No se publicó» solo si se sabe: sin respuesta, o con MercadoLibre cortado a mitad de camino, puede haber salido.
+ * `enDuda`: el Worker no la volvió a crear porque el intento anterior quedó sin confirmar.
+ */
 function textoFalloPublicar(e) {
+  if (e.enDuda) return 'No la volví a crear: el intento anterior quedó sin confirmar y puede que haya salido. Mirá en MercadoLibre. Solo si no está, publicala igual.';
   return e.incierto
-    ? 'No sé si se publicó: no llegó la confirmación. Fijate en MercadoLibre. Para reintentar, tocá Publicar de nuevo sin cambiar nada: dentro de la hora, lo que ya había salido no se crea otra vez.'
+    ? 'No sé si se publicó: no llegó la confirmación. Esperá un minuto y mirá en MercadoLibre. Si no la ves, tocá Publicar de nuevo sin cambiar nada: durante un día no se crea otra sin avisarte.'
     : `No se publicó: ${e.message}`;
 }
 /* <<< compartido */
@@ -2793,22 +2797,29 @@ document.addEventListener('keydown', e => {
   $('publicar').click();
 });
 
-$('confirmar-si').addEventListener('click', async () => {
-  $('confirmar').close();
+/** Publica de verdad. `igual`: Nico ya miró en MercadoLibre y pidió publicarla aunque el intento anterior esté en duda. */
+async function publicarAhora({ igual = false } = {}) {
+  $('resultado-revision').hidden = true;   // y con él el botón «publicar igual»: no se toca dos veces
   esperar('Publicando…');
   try {
-    // `registro` le permite al Worker no crear otra si esto mismo ya salió y la respuesta se perdió.
-    const r = await api('/api/publicar', { publicacion: leerPublicacion(), fotos: fotosParaEnviar(), registro: estado.registroId });
+    // `registro` le permite al Worker no crear otra si esto mismo ya salió, o puede haber salido.
+    const r = await api('/api/publicar', { publicacion: leerPublicacion(), fotos: fotosParaEnviar(), registro: estado.registroId, ...(igual ? { publicarIgual: true } : {}) });
     if (!r.id) throw Object.assign(new Error('La respuesta llegó incompleta.'), { incierto: true });
     estado.estadoReg = 'publicada';
     const items = r.items || [];
     await guardar({ ml: { id: r.id, permalink: r.permalink, ...(items.length > 1 ? { items } : {}) } });
     mostrarListo(r, r.avisoDescripcion, items, r.fallaron || []);
   } catch (e) {
-    avisos($('resultado-revision'), 'error', textoFalloPublicar(e));
+    avisos($('resultado-revision'), 'error', textoFalloPublicar(e), [],
+      e.enDuda ? { texto: 'No está: publicar igual', alHacer: () => publicarAhora({ igual: true }) } : undefined);
   } finally {
     esperar('');
   }
+}
+
+$('confirmar-si').addEventListener('click', () => {
+  $('confirmar').close();
+  return publicarAhora();
 });
 
 /* ---------- aviso de preguntas nuevas (la lógica está en avisos.js) ---------- */

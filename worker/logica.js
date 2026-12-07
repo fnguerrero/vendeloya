@@ -694,10 +694,24 @@ export async function gastarValidacion(kv, item) {
 }
 
 /**
- * Lo que ya salió de un intento (el registro de la app + el contenido sellado). Si la respuesta se pierde y se publica
- * lo mismo otra vez, se devuelve esa publicación en vez de crear otra. Vence a la hora. Una copia («Otra igual» o
- * «Republicar») es otro registro, así que publicar a propósito algo idéntico sigue andando.
+ * Para no publicar dos veces lo mismo. Un intento es el registro de la app + el contenido sellado. Antes de crear se
+ * anota el intento (`intento:`, un día) y, si MercadoLibre contesta con id, lo que salió (`publicado:`, una hora).
+ * Un reintento con `publicado:` devuelve aquella publicación; con `intento:` solo, no se sabe si salió y no se crea.
+ * Son dos claves porque el KV admite una escritura por segundo en cada una. Una copia («Otra igual» o «Republicar»)
+ * es otro registro, así que publicar a propósito algo idéntico sigue andando.
  */
+export async function anotarIntento(kv, intento, ttl = 86400) {
+  await kv.put(`intento:${await huellaItem(intento)}`, '1', { expirationTtl: ttl });
+}
+
+export async function hayIntento(kv, intento) {
+  return (await kv.get(`intento:${await huellaItem(intento)}`)) !== null;
+}
+
+export async function borrarIntento(kv, intento) {
+  await kv.delete(`intento:${await huellaItem(intento)}`);
+}
+
 export async function anotarPublicado(kv, intento, publicado, ttl = 3600) {
   await kv.put(`publicado:${await huellaItem(intento)}`, JSON.stringify(publicado), { expirationTtl: ttl });
 }

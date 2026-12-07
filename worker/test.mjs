@@ -5089,11 +5089,11 @@ test('el cartel adentro del panel no captura toques (el segundo toque llega al b
 
 /* ---------- publicar dos veces lo mismo (se cortó la respuesta) ---------- */
 
-/** El Worker con MercadoLibre simulado; `alCrear(item, n)` decide qué contesta cada POST /items. */
+/** El Worker con MercadoLibre simulado; `alCrear(item)` decide qué contesta cada POST /items y `creaIgual`, si además la crea. */
 async function publicadorFalso(correr) {
   const { default: worker } = await import('./worker.js');
   const creados = [];
-  const control = { alCrear: null };
+  const control = { alCrear: null, creaIgual: false };
   const fetchOriginal = globalThis.fetch;
   globalThis.fetch = async (url, init = {}) => {
     const ruta = String(url).replace('https://api.mercadolibre.com', '');
@@ -5102,10 +5102,10 @@ async function publicadorFalso(correr) {
     if (ruta.startsWith('/categories/')) return r(200, []);
     if (ruta === '/items/validate') return r(200, {});
     if (ruta === '/items') {
-      const raro = control.alCrear?.(JSON.parse(init.body));
+      const raro = await control.alCrear?.(JSON.parse(init.body));
+      if (!raro || control.creaIgual) creados.push(JSON.parse(init.body));
       if (raro === 'corte') throw new TypeError('fetch failed');
       if (raro) return r(raro.status, raro.cuerpo);
-      creados.push(JSON.parse(init.body));
       return r(201, { id: `MLA77700${creados.length}`, permalink: `https://articulo.mercadolibre.com.ar/MLA-77700${creados.length}`, status: 'active' });
     }
     if (ruta.endsWith('/description')) return r(201, {});
@@ -5162,7 +5162,7 @@ await testA('Worker: publicar a propósito algo idéntico sigue andando (otro re
   assert.equal(cambiada.yaHabiaSalido, undefined);
 }));
 
-await testA('Worker: si se cortó a la mitad, el reintento devuelve las que salieron y crea solo las que faltan', () => publicadorFalso(async ({ publicarComoLaApp, cuerpo, creados, control }) => {
+await testA('Worker: si se cortó a la mitad, el reintento devuelve las que salieron y la que quedó en duda no se crea sin pedirlo', () => publicadorFalso(async ({ publicarComoLaApp, cuerpo, creados, control }) => {
   const talles = [{ color: 'Rojo' }, { color: 'Azul' }];
   const esAzul = it => it.attributes.some(a => a.value_name === 'Azul');
   control.alCrear = it => (esAzul(it) ? 'corte' : null);
@@ -5171,6 +5171,11 @@ await testA('Worker: si se cortó a la mitad, el reintento devuelve las que sali
   assert.deepEqual(r.fallaron.map(f => [f.color, f.incierto]), [['Azul', true]]);
   control.alCrear = null;
   r = await publicarComoLaApp(cuerpo({ registro: 'reg-1', talles }));
+  assert.equal(creados.length, 1);
+  assert.deepEqual(r.items.map(i => !!i.yaHabiaSalido), [true]);
+  assert.deepEqual(r.fallaron.map(f => [f.color, f.incierto, f.enDuda]), [['Azul', true, true]]);
+  // «publicar igual»: crea solo la que faltaba; la que ya tiene id no se repite ni así
+  r = await publicarComoLaApp({ ...cuerpo({ registro: 'reg-1', talles }), publicarIgual: true });
   assert.equal(creados.length, 2);
   assert.deepEqual(r.items.map(i => !!i.yaHabiaSalido), [true, false]);
 }));
@@ -5180,6 +5185,7 @@ await testA('Worker: dice `incierto` solo cuando no se sabe si MercadoLibre cre�
     ['rechazo 400', { status: 400, cuerpo: { message: 'ML dijo que no' } }, undefined],
     ['error 500 de ML', { status: 500, cuerpo: { message: 'internal error' } }, true],
     ['se cortó la conexión con ML', 'corte', true],
+    ['408: se venció la espera', { status: 408, cuerpo: { message: 'timeout' } }, true],
     ['contestó bien pero sin id', { status: 201, cuerpo: {} }, true]
   ];
   for (const [i, [nombre, respuesta, incierto]] of casos.entries()) {
@@ -5202,6 +5208,100 @@ await testA('Worker: si el KV falla al anotar, la publicación creada igual se i
   assert.equal(r.id, 'MLA777001');
   assert.equal(creados.length, 1);
   assert.equal((await llamar('/api/publicar', c)).status, 412, 'la revisión se gastó igual');
+  // y aunque no quedó anotado lo que salió, la marca del intento alcanza para no repetirla
+  await llamar('/api/revisar', c);
+  assert.equal((await llamar('/api/publicar', c)).enDuda, true);
+  assert.equal(creados.length, 1);
+}));
+
+await testA('Worker: MercadoLibre la crea y no confirma (corte, 500, 504, 408, sin id): reintentar no la repite', () => publicadorFalso(async ({ publicarComoLaApp, cuerpo, creados, control, kv }) => {
+  control.creaIgual = true;
+  const casos = ['corte', { status: 500, cuerpo: { message: 'x' } }, { status: 504, cuerpo: { message: 'x' } }, { status: 408, cuerpo: { message: 'x' } }, { status: 201, cuerpo: {} }];
+  for (const [i, respuesta] of casos.entries()) {
+    for (const talles of [undefined, [{ color: 'Rojo' }, { color: 'Azul' }, { color: 'Negro' }]]) {
+      const c = cuerpo({ registro: `reg-${i}-${talles ? 'v' : 'u'}`, talles });
+      const antes = creados.length;
+      const cuantas = talles ? 3 : 1;
+      control.alCrear = () => respuesta;
+      const primera = await publicarComoLaApp(c);
+      assert.deepEqual([primera.incierto, !!primera.enDuda], [true, false]);
+      control.alCrear = null;   // MercadoLibre ya anda
+      for (let vez = 0; vez < 2; vez++) {
+        const otra = await publicarComoLaApp(c);
+        assert.deepEqual([otra.status >= 400, otra.incierto, otra.enDuda], [true, true, true], JSON.stringify(respuesta));
+        assert.doesNotMatch(otra.error, /No salió/);
+      }
+      assert.equal(creados.length - antes, cuantas, `siguen siendo ${cuantas}`);
+    }
+  }
+  const marcas = kv.escrituras.filter(e => e.k.startsWith('intento:'));
+  assert.ok(marcas.length && marcas.every(e => e.ttl === 86400), 'la duda dura un día');
+  // la acción explícita: crea una, y solo con `publicarIgual: true`
+  const c = cuerpo({ registro: 'reg-0-u' });
+  const antes = creados.length;
+  assert.equal((await publicarComoLaApp({ ...c, publicarIgual: 'si' })).enDuda, true);
+  const r = await publicarComoLaApp({ ...c, publicarIgual: true });
+  assert.equal(r.status, 200);
+  assert.equal(creados.length, antes + 1);
+}));
+
+await testA('Worker: reintentar mientras el primer pedido sigue saliendo no crea otra', () => publicadorFalso(async ({ publicarComoLaApp, cuerpo, creados, control }) => {
+  let soltar, llegue;
+  const enML = new Promise(r => (llegue = r));
+  control.alCrear = () => { llegue(); return new Promise(r => (soltar = () => r(null))); };
+  const c = cuerpo({ registro: 'reg-1' });
+  const primera = publicarComoLaApp(c);
+  await enML;
+  control.alCrear = null;
+  const segunda = await publicarComoLaApp(c);
+  assert.deepEqual([segunda.status, segunda.enDuda], [423, true]);
+  assert.equal(creados.length, 0);
+  soltar();
+  assert.equal((await primera).status, 200);
+  const tercera = await publicarComoLaApp(c);
+  assert.equal(tercera.yaHabiaSalido, true, 'cuando terminó, muestra la que salió');
+  assert.equal(creados.length, 1);
+}));
+
+await testA('Worker: con variantes, el reintento mientras salen no crea ninguna y después muestra las tres', () => publicadorFalso(async ({ publicarComoLaApp, cuerpo, creados, control }) => {
+  let soltar, llegue;
+  const enML = new Promise(r => (llegue = r));
+  control.alCrear = () => { llegue(); return new Promise(r => (soltar = () => r(null))); };   // se frena en la primera
+  const c = cuerpo({ registro: 'reg-1', talles: [{ color: 'Rojo' }, { color: 'Azul' }, { color: 'Negro' }] });
+  const primera = publicarComoLaApp(c);
+  await enML;
+  control.alCrear = null;
+  const segunda = await publicarComoLaApp(c);
+  assert.deepEqual([segunda.status, segunda.enDuda], [502, true]);
+  assert.equal(creados.length, 0, 'las otras dos tampoco: ya estaban reservadas');
+  soltar();
+  assert.equal((await primera).items.length, 3);
+  const tercera = await publicarComoLaApp(c);
+  assert.deepEqual(tercera.items.map(i => !!i.yaHabiaSalido), [true, true, true]);
+  assert.equal(creados.length, 3);
+}));
+
+await testA('Worker: un rechazo de MercadoLibre (4xx) no traba el reintento, aunque el KV falle al borrar la marca', () => publicadorFalso(async ({ publicarComoLaApp, cuerpo, creados, control, kv }) => {
+  const borrar = kv.delete.bind(kv);
+  let fallos = 0;
+  kv.delete = async k => { if (k.startsWith('intento:') && !fallos++) throw new Error('KV DELETE failed: 429'); return borrar(k); };
+  control.alCrear = () => ({ status: 429, cuerpo: { message: 'demasiados pedidos' } });
+  const c = cuerpo({ registro: 'reg-1' });
+  const no = await publicarComoLaApp(c);
+  assert.deepEqual([no.status, no.incierto], [429, undefined]);
+  assert.equal(fallos, 2, 'reintentó el borrado');
+  control.alCrear = null;
+  assert.equal((await publicarComoLaApp(c)).status, 200);
+  assert.equal(creados.length, 1);
+}));
+
+await testA('Worker: si no puede anotar el intento no manda nada, y lo dice como «no se publicó»', () => publicadorFalso(async ({ publicarComoLaApp, cuerpo, creados, kv }) => {
+  const put = kv.put.bind(kv);
+  kv.put = async (k, ...resto) => { if (k.startsWith('intento:')) throw new Error('KV PUT failed: 429'); return put(k, ...resto); };
+  const r = await publicarComoLaApp(cuerpo({ registro: 'reg-1' }));
+  assert.deepEqual([r.status, r.incierto], [503, undefined]);
+  assert.match(r.error, /no la mandé/);
+  assert.equal(creados.length, 0);
 }));
 
 await testA('Worker: publicar sigue aunque el celular corte (waitUntil), y las demás rutas no', () => publicadorFalso(async ({ llamar, cuerpo }) => {
@@ -5229,10 +5329,8 @@ test('cartel de confirmar: con una sola fila de talle o color dice el precio y l
   assert.match(varias, /Rojo \(1 unidad, \$1500\); Azul \(2 unidades\)\.$/);
 });
 
-test('cartel de confirmar y pantalla de listo: app.js usa esas funciones', () => {
+test('cartel de confirmar: app.js usa esa función', () => {
   assert.match(fuenteApp, /\$\('confirmar-texto'\)\.textContent = textoConfirmar\(p, /);
-  assert.match(fuenteApp, /loQueSale\(\{ precio: precioActual\(\), talles: variantesActuales\(\) \}\)/);
-  assert.match(fuenteApp, /textoListo\(\{ id: ml\.id, aviso, items, fallaron, repetidas \}\)/);
 });
 
 test('publicar sin respuesta: la app no dice «No se publicó», y la pantalla de listo avisa lo repetido y lo dudoso', () => {
@@ -5259,8 +5357,76 @@ await testA('app.js: api() marca `incierto` cuando no hay respuesta o el 5xx no 
   assert.equal((await fallo(json(500, { error: 'x', incierto: true }))).incierto, true);
   assert.equal((await fallo(json(500, { error: 'x' }))).incierto, false);
   assert.equal((await fallo(json(412, { error: 'sin revisar' }))).incierto, false);
-  assert.match(fuenteApp, /api\('\/api\/publicar', \{[^}]*registro: estado\.registroId \}\)/);
-  assert.match(fuenteApp, /textoFalloPublicar\(e\)/);
+  assert.equal((await fallo(json(423, { error: 'x', incierto: true, enDuda: true }))).enDuda, true);
+});
+
+/* ---------- confirmar y pantalla de listo: el código REAL de app.js con un DOM de mentira ---------- */
+
+/** `mostrarListo`, `publicarAhora` y el clic de «confirmar», con `api` contestando lo que diga `respuesta(cuerpo)`. */
+function montarPublicar({ respuesta, talles = [], precio = 15000 }) {
+  const els = {};
+  const $ = id => (els[id] ||= { hidden: false, textContent: '', value: '', href: '', src: '', clics: [], close() {}, addEventListener(_, fn) { this.clics.push(fn); } });
+  const log = { pedidos: [], guardado: [], avisos: [], pantallas: [] };
+  const estado = { registroId: 'reg-1', fotos: [{ dataUrl: 'data:x' }], estadoReg: 'revisada' };
+  const deps = { ...front, $, estado, navigator: {}, pesos: x => `$${x}`, precioActual: () => precio, variantesActuales: () => talles,
+    dibujarTalles: () => {}, local: () => {}, esperar: () => {}, pantalla: p => log.pantallas.push(p), leerPublicacion: () => ({ titulo: 'Remera' }), fotosParaEnviar: () => [],
+    api: async (ruta, cuerpo) => { log.pedidos.push({ ruta, ...cuerpo }); return respuesta(cuerpo); },
+    guardar: async x => log.guardado.push(x),
+    avisos: (el, tipo, titulo, lista, accion) => { el.hidden = false; log.avisos.push({ titulo, accion }); } };
+  const fuente = [/^function mostrarListo\([\s\S]*?^\}/m, /^async function publicarAhora\([\s\S]*?^\}/m, /^\$\('confirmar-si'\)\.addEventListener\([\s\S]*?^\}\);/m]
+    .map(r => r.exec(fuenteApp)[0]).join('\n');
+  new Function(...Object.keys(deps), fuente)(...Object.values(deps));
+  return { $, log, estado, confirmar: () => $('confirmar-si').clics[0]() };
+}
+
+await testA('confirmar: manda el registro, guarda la publicada y la pantalla de listo muestra el precio de la única variante', async () => {
+  const m = montarPublicar({ talles: [{ color: 'Rojo', precio: 1500 }], respuesta: () => ({ id: 'MLA1', permalink: 'https://x/1' }) });
+  await m.confirmar();
+  assert.deepEqual(m.log.pedidos, [{ ruta: '/api/publicar', publicacion: { titulo: 'Remera' }, fotos: [], registro: 'reg-1' }]);
+  assert.equal(m.estado.estadoReg, 'publicada');
+  assert.equal(m.log.guardado.length, 1);
+  assert.deepEqual(m.log.pantallas, ['listo']);
+  assert.equal(m.$('listo-precio').textContent, '$1500');
+  assert.equal(m.$('listo-texto').textContent, 'Quedó publicada (MLA1).');
+});
+
+await testA('pantalla de listo: avisa lo que ya había salido, con una y con varias', async () => {
+  const una = montarPublicar({ respuesta: () => ({ id: 'MLA1', yaHabiaSalido: true }) });
+  await una.confirmar();
+  assert.match(una.$('listo-texto').textContent, /Ya había salido en el intento anterior: no se creó otra\./);
+  assert.equal(una.$('listo-precio').textContent, '$15000');
+  const varias = montarPublicar({ talles: [{ color: 'Rojo' }, { color: 'Azul' }], respuesta: () => ({ id: 'MLA1', items: [{ id: 'MLA1', yaHabiaSalido: true }, { id: 'MLA2' }] }) });
+  await varias.confirmar();
+  assert.match(varias.$('listo-texto').textContent, /1 de esas ya había salido/);
+});
+
+await testA('confirmar: una respuesta sin id no se da por publicada', async () => {
+  const m = montarPublicar({ respuesta: () => ({}) });
+  await m.confirmar();
+  assert.equal(m.estado.estadoReg, 'revisada');
+  assert.deepEqual([m.log.guardado, m.log.pantallas], [[], []]);
+  assert.match(m.log.avisos[0].titulo, /^No sé si se publicó/);
+  assert.equal(m.log.avisos[0].accion, undefined, 'sin botón para publicar igual: todavía no se miró nada');
+});
+
+await testA('confirmar: en duda ofrece «publicar igual» y solo ese botón manda publicarIgual', async () => {
+  let enDuda = true;
+  const m = montarPublicar({ respuesta: () => { if (enDuda) throw Object.assign(new Error('x'), { incierto: true, enDuda: true }); return { id: 'MLA9' }; } });
+  await m.confirmar();
+  assert.match(m.log.avisos[0].titulo, /^No la volví a crear/);
+  assert.equal(m.log.avisos[0].accion.texto, 'No está: publicar igual');
+  assert.equal(m.log.pedidos[0].publicarIgual, undefined);
+  enDuda = false;
+  const publicando = m.log.avisos[0].accion.alHacer();
+  assert.equal(m.$('resultado-revision').hidden, true, 'el botón desaparece apenas se toca');
+  await publicando;
+  assert.equal(m.log.pedidos[1].publicarIgual, true);
+  assert.equal(m.log.pedidos[1].registro, 'reg-1');
+  assert.deepEqual(m.log.pantallas, ['listo']);
+  // un rechazo común no ofrece nada
+  const no = montarPublicar({ respuesta: () => { throw new Error('ML dijo que no'); } });
+  await no.confirmar();
+  assert.deepEqual(no.log.avisos, [{ titulo: 'No se publicó: ML dijo que no', accion: undefined }]);
 });
 
 console.log(`\n${n} tests en verde`);

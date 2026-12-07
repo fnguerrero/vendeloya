@@ -693,6 +693,19 @@ export async function gastarValidacion(kv, item) {
   await kv.delete(`validado:${await huellaItem(item)}`);
 }
 
+/**
+ * Lo que ya salió de un intento (el registro de la app + el contenido sellado). Si la respuesta se pierde y se publica
+ * lo mismo otra vez, se devuelve esa publicación en vez de crear otra. Vence a la hora. Una copia («Otra igual» o
+ * «Republicar») es otro registro, así que publicar a propósito algo idéntico sigue andando.
+ */
+export async function anotarPublicado(kv, intento, publicado, ttl = 3600) {
+  await kv.put(`publicado:${await huellaItem(intento)}`, JSON.stringify(publicado), { expirationTtl: ttl });
+}
+
+export async function yaPublicado(kv, intento) {
+  return JSON.parse((await kv.get(`publicado:${await huellaItem(intento)}`)) || 'null');
+}
+
 /* El historial guarda hasta esta cantidad; los más viejos se caen de la lista (no del KV). */
 export const MAX_HISTORIAL = 200;
 

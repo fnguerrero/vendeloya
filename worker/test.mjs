@@ -335,7 +335,7 @@ test('leerComisiones: null, "" o ausente es "no informado", nunca 0 (ni comisió
 const fuenteApp = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
 const bloqueCompartido = /\/\* >>> compartido([\s\S]*?)\/\* <<< compartido \*\//.exec(fuenteApp)?.[1];
 assert.ok(bloqueCompartido, 'app.js no tiene el bloque ">>> compartido"');
-const NOMBRES_COMPARTIDOS = ['calcularGanancia', 'precioDeEquilibrio', 'aCentimetros', 'aGramos', 'cambiarDeRegistro', 'resolverComision', 'parsearNumero', 'parsearMonto', 'validarPaquete', 'unaALaVez', 'colaPorPerder', 'colaParaGuardar', 'colaRestaurada', 'gtinValidoApp', 'gtinDeLectura', 'acumularLectura', 'textoEnvio', 'avisoEnvioGratis', 'formatosDeEscaner', 'idsDeAlcance', 'aplicarEnCadaItem', 'textoResultado', 'conAvisoFijo'];
+const NOMBRES_COMPARTIDOS = ['calcularGanancia', 'precioDeEquilibrio', 'aCentimetros', 'aGramos', 'cambiarDeRegistro', 'resolverComision', 'parsearNumero', 'parsearMonto', 'validarPaquete', 'unaALaVez', 'colaPorPerder', 'colaParaGuardar', 'colaRestaurada', 'gtinValidoApp', 'gtinDeLectura', 'acumularLectura', 'textoEnvio', 'avisoEnvioGratis', 'formatosDeEscaner', 'idsDeAlcance', 'aplicarEnCadaItem', 'textoResultado', 'conAvisoFijo', 'loQueSale', 'textoConfirmar', 'textoListo', 'textoFalloPublicar'];
 const front = new Function(`${bloqueCompartido.slice(bloqueCompartido.indexOf('*/') + 2)}\nreturn { ${NOMBRES_COMPARTIDOS.join(', ')} };`)();
 const IMPLEMENTACIONES = {
   worker: { calcularGanancia, precioDeEquilibrio, aCentimetros, aGramos, parsearNumero, parsearMonto, validarPaquete },
@@ -5085,6 +5085,182 @@ test('el cartel adentro del panel no captura toques (el segundo toque llega al b
   const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
   assert.match(css, /^dialog \.toast \{ pointer-events: none; \}/m);
   assert.match(css, /^dialog \.toast button \{ pointer-events: auto; \}/m);
+});
+
+/* ---------- publicar dos veces lo mismo (se cortó la respuesta) ---------- */
+
+/** El Worker con MercadoLibre simulado; `alCrear(item, n)` decide qué contesta cada POST /items. */
+async function publicadorFalso(correr) {
+  const { default: worker } = await import('./worker.js');
+  const creados = [];
+  const control = { alCrear: null };
+  const fetchOriginal = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    const ruta = String(url).replace('https://api.mercadolibre.com', '');
+    const r = (status, cuerpo) => new Response(JSON.stringify(cuerpo), { status, headers: { 'content-type': 'application/json' } });
+    if (ruta === '/users/me') return r(200, { id: 1, nickname: 'prueba', tags: ['user_product_seller'] });
+    if (ruta.startsWith('/categories/')) return r(200, []);
+    if (ruta === '/items/validate') return r(200, {});
+    if (ruta === '/items') {
+      const raro = control.alCrear?.(JSON.parse(init.body));
+      if (raro === 'corte') throw new TypeError('fetch failed');
+      if (raro) return r(raro.status, raro.cuerpo);
+      creados.push(JSON.parse(init.body));
+      return r(201, { id: `MLA77700${creados.length}`, permalink: `https://articulo.mercadolibre.com.ar/MLA-77700${creados.length}`, status: 'active' });
+    }
+    if (ruta.endsWith('/description')) return r(201, {});
+    return r(404, { message: `ruta no simulada: ${ruta}` });
+  };
+  try {
+    const kv = fakeKV();
+    await kv.put('ml:tokens', JSON.stringify({ access_token: 't', refresh_token: 'r', user_id: 1, vence: Date.now() + 3600e3 }));
+    const env = { KV: kv, APP_SECRET: 'secreto' };
+    const llamar = async (ruta, cuerpo, ctx) => {
+      const res = await worker.fetch(new Request(`https://w.test${ruta}`, { method: 'POST', body: JSON.stringify(cuerpo),
+        headers: { origin: 'http://localhost:5610', 'x-clave': 'secreto', 'content-type': 'application/json' } }), env, ctx);
+      return { status: res.status, ...(await res.json()) };
+    };
+    const cuerpo = ({ registro, talles, ...extra } = {}) => ({ registro, fotos: [{ id: 'p1' }], publicacion: { titulo: 'Remera lisa', categoria: 'MLA5232', precio: 15000,
+      condicion: 'usado', cantidad: 1, tipoPublicacion: 'gold_special', envio: 'retiro', descripcion: 'Nueva', atributos: [], talles, ...extra } });
+    // Como la app: tocar Publicar revisa y, si está bien, confirma.
+    const publicarComoLaApp = async (c, ctx) => { await llamar('/api/revisar', c); return llamar('/api/publicar', c, ctx); };
+    await correr({ llamar, publicarComoLaApp, cuerpo, creados, control, kv });
+  } finally {
+    globalThis.fetch = fetchOriginal;
+  }
+}
+
+await testA('Worker: se pierde la respuesta y se publica otra vez: no se crea nada repetido y dice que ya había salido', () => publicadorFalso(async ({ publicarComoLaApp, cuerpo, creados, kv }) => {
+  const talles = [{ color: 'Rojo' }, { color: 'Azul' }, { color: 'Negro' }];
+  const primera = await publicarComoLaApp(cuerpo({ registro: 'reg-1', talles }));   // sale, y la respuesta no llega a la app
+  assert.equal(creados.length, 3);
+  const segunda = await publicarComoLaApp(cuerpo({ registro: 'reg-1', talles }));
+  assert.equal(segunda.status, 200);
+  assert.equal(creados.length, 3, 'siguen siendo 3, no 6');
+  assert.deepEqual(segunda.items.map(i => i.id), primera.items.map(i => i.id));
+  assert.ok(segunda.items.every(i => i.yaHabiaSalido));
+  assert.ok(primera.items.every(i => !i.yaHabiaSalido));
+  const marcas = kv.escrituras.filter(e => e.k.startsWith('publicado:'));
+  assert.equal(marcas.length, 3);
+  assert.ok(marcas.every(e => e.ttl === 3600), 'vence a la hora');
+
+  // una sola publicación, sin talles
+  const una = await publicarComoLaApp(cuerpo({ registro: 'reg-2' }));
+  const otraVez = await publicarComoLaApp(cuerpo({ registro: 'reg-2' }));
+  assert.equal(creados.length, 4);
+  assert.equal(otraVez.id, una.id);
+  assert.equal(otraVez.yaHabiaSalido, true);
+}));
+
+await testA('Worker: publicar a propósito algo idéntico sigue andando (otro registro, o contenido cambiado)', () => publicadorFalso(async ({ publicarComoLaApp, cuerpo, creados }) => {
+  await publicarComoLaApp(cuerpo({ registro: 'reg-1' }));
+  const copia = await publicarComoLaApp(cuerpo({ registro: 'reg-copia' }));   // «Otra igual» es otro registro
+  assert.equal(creados.length, 2);
+  assert.equal(copia.yaHabiaSalido, undefined);
+  const cambiada = await publicarComoLaApp(cuerpo({ registro: 'reg-1', precio: 16000 }));
+  assert.equal(creados.length, 3);
+  assert.equal(cambiada.yaHabiaSalido, undefined);
+}));
+
+await testA('Worker: si se cortó a la mitad, el reintento devuelve las que salieron y crea solo las que faltan', () => publicadorFalso(async ({ publicarComoLaApp, cuerpo, creados, control }) => {
+  const talles = [{ color: 'Rojo' }, { color: 'Azul' }];
+  const esAzul = it => it.attributes.some(a => a.value_name === 'Azul');
+  control.alCrear = it => (esAzul(it) ? 'corte' : null);
+  let r = await publicarComoLaApp(cuerpo({ registro: 'reg-1', talles }));
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.fallaron.map(f => [f.color, f.incierto]), [['Azul', true]]);
+  control.alCrear = null;
+  r = await publicarComoLaApp(cuerpo({ registro: 'reg-1', talles }));
+  assert.equal(creados.length, 2);
+  assert.deepEqual(r.items.map(i => !!i.yaHabiaSalido), [true, false]);
+}));
+
+await testA('Worker: dice `incierto` solo cuando no se sabe si MercadoLibre creó la publicación', () => publicadorFalso(async ({ publicarComoLaApp, cuerpo, control }) => {
+  const casos = [
+    ['rechazo 400', { status: 400, cuerpo: { message: 'ML dijo que no' } }, undefined],
+    ['error 500 de ML', { status: 500, cuerpo: { message: 'internal error' } }, true],
+    ['se cortó la conexión con ML', 'corte', true],
+    ['contestó bien pero sin id', { status: 201, cuerpo: {} }, true]
+  ];
+  for (const [i, [nombre, respuesta, incierto]] of casos.entries()) {
+    control.alCrear = () => respuesta;
+    for (const talles of [undefined, [{ color: 'Rojo' }]]) {
+      const r = await publicarComoLaApp(cuerpo({ registro: `reg-${i}-${talles ? 'v' : 'u'}`, talles }));
+      assert.ok(r.status >= 400, nombre);
+      assert.equal(r.incierto, incierto, `${nombre}${talles ? ' (con variante)' : ''}`);
+    }
+  }
+}));
+
+await testA('Worker: si el KV falla al anotar, la publicación creada igual se informa como creada', () => publicadorFalso(async ({ llamar, cuerpo, creados, kv }) => {
+  const c = cuerpo({ registro: 'reg-1' });
+  await llamar('/api/revisar', c);
+  const put = kv.put.bind(kv);
+  kv.put = async (k, ...resto) => { if (k.startsWith('publicado:')) throw new Error('KV PUT failed: 429'); return put(k, ...resto); };
+  const r = await llamar('/api/publicar', c);
+  assert.equal(r.status, 200);
+  assert.equal(r.id, 'MLA777001');
+  assert.equal(creados.length, 1);
+  assert.equal((await llamar('/api/publicar', c)).status, 412, 'la revisión se gastó igual');
+}));
+
+await testA('Worker: publicar sigue aunque el celular corte (waitUntil), y las demás rutas no', () => publicadorFalso(async ({ llamar, cuerpo }) => {
+  const pendientes = [];
+  const ctx = { waitUntil: p => pendientes.push(p) };
+  const c = cuerpo({ registro: 'reg-1' });
+  await llamar('/api/revisar', c, ctx);
+  assert.equal(pendientes.length, 0);
+  await llamar('/api/publicar', c, ctx);
+  assert.equal(pendientes.length, 1);
+  await llamar('/api/publicar', c, ctx);   // un 412 no queda como excepción suelta
+  await Promise.all(pendientes);
+}));
+
+test('cartel de confirmar: con una sola fila de talle o color dice el precio y la cantidad de esa fila', () => {
+  const pesos = x => `$${x}`;
+  const p = { titulo: 'Remera', precio: 15000, cantidad: 1, envio: 'retiro', talles: [{ color: 'Rojo', precio: 1500, cantidad: 3 }] };
+  assert.deepEqual(front.loQueSale(p), { precio: 1500, cantidad: 3 });
+  assert.equal(front.textoConfirmar(p, { pesos, tipo: 'Clásica', medidas: null }), '"Remera" a $1500, 3 unidades, Clásica. Envío: solo retiro en persona.');
+  // una fila sin precio ni cantidad propios, o sin filas: los generales
+  for (const talles of [[{ color: 'Rojo' }], []]) assert.deepEqual(front.loQueSale({ ...p, talles }), { precio: 15000, cantidad: 1 });
+  // con varias, el encabezado sigue siendo el general y cada una dice lo suyo
+  const varias = front.textoConfirmar({ ...p, talles: [{ color: 'Rojo', precio: 1500 }, { color: 'Azul', cantidad: 2 }] }, { pesos, tipo: 'Clásica', medidas: null });
+  assert.match(varias, /^"Remera" a \$15000, Clásica\./);
+  assert.match(varias, /Rojo \(1 unidad, \$1500\); Azul \(2 unidades\)\.$/);
+});
+
+test('cartel de confirmar y pantalla de listo: app.js usa esas funciones', () => {
+  assert.match(fuenteApp, /\$\('confirmar-texto'\)\.textContent = textoConfirmar\(p, /);
+  assert.match(fuenteApp, /loQueSale\(\{ precio: precioActual\(\), talles: variantesActuales\(\) \}\)/);
+  assert.match(fuenteApp, /textoListo\(\{ id: ml\.id, aviso, items, fallaron, repetidas \}\)/);
+});
+
+test('publicar sin respuesta: la app no dice «No se publicó», y la pantalla de listo avisa lo repetido y lo dudoso', () => {
+  assert.equal(front.textoFalloPublicar({ message: 'ML dijo que no' }), 'No se publicó: ML dijo que no');
+  const dudoso = front.textoFalloPublicar({ message: 'Failed to fetch', incierto: true });
+  assert.match(dudoso, /^No sé si se publicó/);
+  assert.doesNotMatch(dudoso, /No se publicó|Failed/);
+  assert.equal(front.textoListo({ id: 'MLA1' }), 'Quedó publicada (MLA1).');
+  assert.equal(front.textoListo({ id: 'MLA1', repetidas: 1 }), 'Quedó publicada (MLA1). Ya había salido en el intento anterior: no se creó otra. Mirá que esté la descripción.');
+  const r = front.textoListo({ items: [{}, {}], repetidas: 2, fallaron: [{ talle: '40', error: 'no' }, { color: 'Azul', error: 'sin respuesta', incierto: true }] });
+  assert.match(r, /2 de esas ya habían salido/);
+  assert.match(r, /No salieron: 40 \(no\)\. Publicalos aparte\./);
+  assert.match(r, /No sé si salieron: Azul \(sin respuesta\)\. Fijate en MercadoLibre antes/);
+});
+
+await testA('app.js: api() marca `incierto` cuando no hay respuesta o el 5xx no es del Worker, y la app manda el registro', async () => {
+  const fuente = /^async function api\([\s\S]*?^\}/m.exec(fuenteApp)[0];
+  const armar = respuesta => new Function('DEMO', 'clave', 'refrescarCuenta', 'window', 'fetch', `${fuente}\nreturn api;`)(
+    false, () => 'c', () => {}, { VENDELOYA: { worker: 'https://w.test' } }, async () => respuesta());
+  const fallo = async respuesta => armar(respuesta)('/api/publicar', {}).then(() => assert.fail('tenía que fallar'), e => e);
+  const json = (status, cuerpo) => () => new Response(JSON.stringify(cuerpo), { status });
+  assert.equal((await fallo(() => { throw new TypeError('Failed to fetch'); })).incierto, true);
+  assert.equal((await fallo(() => new Response('<html>', { status: 502 }))).incierto, true);
+  assert.equal((await fallo(json(500, { error: 'x', incierto: true }))).incierto, true);
+  assert.equal((await fallo(json(500, { error: 'x' }))).incierto, false);
+  assert.equal((await fallo(json(412, { error: 'sin revisar' }))).incierto, false);
+  assert.match(fuenteApp, /api\('\/api\/publicar', \{[^}]*registro: estado\.registroId \}\)/);
+  assert.match(fuenteApp, /textoFalloPublicar\(e\)/);
 });
 
 console.log(`\n${n} tests en verde`);

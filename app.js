@@ -101,11 +101,13 @@ async function api(ruta, cuerpo, metodo, { keepalive = false } = {}) {
     headers: { 'x-clave': clave(), ...(cuerpo ? { 'content-type': 'application/json' } : {}) },
     body: cuerpo ? JSON.stringify(cuerpo) : undefined,
     keepalive // para el guardado al cerrar la pestaña: el pedido sigue aunque la página se vaya
-  });
+  }).catch(e => { throw Object.assign(e, { incierto: true }); });   // sin respuesta no se sabe si el pedido llegó
   const datos = await res.json().catch(() => ({}));
   if (!res.ok) {
     if (res.status === 409) refrescarCuenta();
-    throw Object.assign(new Error(datos.error || `Error ${res.status}`), { faltan: datos.faltan, status: res.status });
+    // `incierto`: lo dice el Worker, o es un 5xx que no viene de él (un corte en el camino).
+    const incierto = datos.error ? !!datos.incierto : res.status >= 500;
+    throw Object.assign(new Error(datos.error || `Error ${res.status}`), { faltan: datos.faltan, status: res.status, incierto });
   }
   return datos;
 }
@@ -1433,6 +1435,47 @@ function avisoEnvioGratis({ envio, envioGratis, costoEnvio }) {
     ? 'Envío gratis: no cargaste cuánto te cuesta el envío, así que «Te queda» NO lo descuenta (puede quedar menos de lo que figura).'
     : '';
 }
+
+/** El precio y la cantidad que de verdad salen: con una sola fila de talle o color mandan los suyos, si los tiene. */
+function loQueSale({ precio, cantidad, talles }) {
+  const una = talles?.length === 1 ? talles[0] : null;
+  return { precio: una?.precio ?? precio, cantidad: una?.cantidad ?? cantidad };
+}
+
+/** El texto del cartel de confirmar. `tipo` es el nombre del tipo de publicación y `medidas`, las del paquete si hay envío. */
+function textoConfirmar(p, { pesos, tipo, medidas }) {
+  const porTalle = p.talles.length > 1;
+  const sale = loQueSale(p);
+  const unidades = n => `${n} unidad${n > 1 ? 'es' : ''}`;
+  return `"${p.titulo}" a ${pesos(sale.precio)}${porTalle ? '' : `, ${unidades(sale.cantidad)}`}, ${tipo}. Envío: ${textoEnvio(p)}.`
+    + (medidas ? ` Paquete: ${medidas.pesoG.toLocaleString('es-AR')} g, ${medidas.largoCm} × ${medidas.anchoCm} × ${medidas.altoCm} cm.` : '')
+    + (porTalle ? ` Se crean ${p.talles.length} publicaciones, una por variante: ${p.talles.map(v => `${[v.talle, v.color].filter(Boolean).join(' · ')} (${unidades(v.cantidad ?? p.cantidad)}${v.precio ? `, ${pesos(v.precio)}` : ''}${v.fotos ? `, ${v.fotos.length === 1 ? 'foto' : 'fotos'} ${v.fotos.map(i => i + 1).join(' y ')}` : ''})`).join('; ')}.` : '');
+}
+
+/**
+ * Lo que dice la pantalla de listo. De lo que no salió, separa lo que MercadoLibre rechazó (se publica aparte) de lo
+ * que no se sabe (primero hay que mirar, para no duplicar). `repetidas`: las que ya estaban de un intento anterior.
+ */
+function textoListo({ id, aviso, items = [], fallaron = [], repetidas = 0 }) {
+  const nombres = lista => lista.map(f => `${[f.talle, f.color].filter(Boolean).join(' · ')} (${f.error})`).join('; ');
+  const no = fallaron.filter(f => !f.incierto);
+  const dudosas = fallaron.filter(f => f.incierto);
+  const yaEstaban = items.length > 1
+    ? ` ${repetidas} de esas ya ${repetidas === 1 ? 'había' : 'habían'} salido en el intento anterior y no se ${repetidas === 1 ? 'repitió' : 'repitieron'}.`
+    : ' Ya había salido en el intento anterior: no se creó otra.';
+  return (items.length > 1 ? `Quedaron publicadas ${items.length}, una por variante.` : `Quedó publicada${id ? ` (${id})` : ''}.`)
+    + (repetidas ? `${yaEstaban} Mirá que esté la descripción.` : '')
+    + (aviso ? ` ${aviso}` : '')
+    + (no.length ? ` No salieron: ${nombres(no)}. Publicalos aparte.` : '')
+    + (dudosas.length ? ` No sé si salieron: ${nombres(dudosas)}. Fijate en MercadoLibre antes de publicarlos aparte.` : '');
+}
+
+/** «No se publicó» solo si se sabe: sin respuesta, o con MercadoLibre cortado a mitad de camino, puede haber salido. */
+function textoFalloPublicar(e) {
+  return e.incierto
+    ? 'No sé si se publicó: no llegó la confirmación. Fijate en MercadoLibre. Para reintentar, tocá Publicar de nuevo sin cambiar nada: dentro de la hora, lo que ya había salido no se crea otra vez.'
+    : `No se publicó: ${e.message}`;
+}
 /* <<< compartido */
 
 /* Lo que cobra MercadoLibre por tipo de publicación, para el precio y la categoría de la última consulta. */
@@ -2668,11 +2711,7 @@ $('publicar').addEventListener('click', async () => {
   $('resultado-revision').hidden = true;
   const p = leerPublicacion();
   const medidas = p.envio === 'retiro' ? null : validarPaquete(p.paquete).valores;
-  const porTalle = p.talles.length > 1;
-  const unidades = n => `${n} unidad${n > 1 ? 'es' : ''}`;
-  $('confirmar-texto').textContent = `"${p.titulo}" a ${pesos(p.precio)}${porTalle ? '' : `, ${unidades(p.cantidad)}`}, ${$('tipo').selectedOptions[0]?.textContent || ''}. Envío: ${textoEnvio(p)}.`
-    + (medidas ? ` Paquete: ${medidas.pesoG.toLocaleString('es-AR')} g, ${medidas.largoCm} × ${medidas.anchoCm} × ${medidas.altoCm} cm.` : '')
-    + (porTalle ? ` Se crean ${p.talles.length} publicaciones, una por variante: ${p.talles.map(v => `${rotuloDe(v)} (${unidades(v.cantidad ?? p.cantidad)}${v.precio ? `, ${pesos(v.precio)}` : ''}${v.fotos ? `, ${v.fotos.length === 1 ? 'foto' : 'fotos'} ${v.fotos.map(i => i + 1).join(' y ')}` : ''})`).join('; ')}.` : '');
+  $('confirmar-texto').textContent = textoConfirmar(p, { pesos, tipo: $('tipo').selectedOptions[0]?.textContent || '', medidas });
   const avisoGratis = avisoEnvioGratis({ envio: p.envio, envioGratis: p.envioGratis, costoEnvio: p.costoEnvio });
   $('confirmar-avisos').replaceChildren(...[...notas, ...(avisoGratis ? [avisoGratis] : [])].map(t => { const li = document.createElement('li'); li.textContent = t; return li; }));
   $('confirmar').showModal();
@@ -2698,14 +2737,14 @@ function dibujarTalles(lista, items = [], detalle = []) {
 }
 
 function mostrarListo(ml, aviso, items = [], fallaron = []) {
-  const varios = items.length > 1;
-  const noSalieron = fallaron.length ? ` No salieron: ${fallaron.map(f => `${rotuloDe(f)} (${f.error})`).join('; ')}. Publicalos aparte.` : '';
-  $('listo-texto').textContent = (varios ? `Quedaron publicadas ${items.length}, una por variante.` : `Quedó publicada${ml.id ? ` (${ml.id})` : ''}.`) + (aviso ? ' ' + aviso : '') + noSalieron;
+  const repetidas = items.length ? items.filter(i => i.yaHabiaSalido).length : ml.yaHabiaSalido ? 1 : 0;
+  $('listo-texto').textContent = textoListo({ id: ml.id, aviso, items, fallaron, repetidas });
   dibujarTalles($('listo-items'), items);
   const portada = estado.fotos[0]?.dataUrl || '';
   $('listo-foto').src = portada;
   $('listo-foto').hidden = !portada;
-  $('listo-precio').textContent = precioActual() ? pesos(precioActual()) : '';
+  const { precio } = loQueSale({ precio: precioActual(), talles: variantesActuales() });
+  $('listo-precio').textContent = precio ? pesos(precio) : '';
   $('listo-link').href = ml.permalink || '#';
   $('listo-link').hidden = !ml.permalink;
   $('listo-compartir').hidden = !ml.permalink;
@@ -2758,13 +2797,15 @@ $('confirmar-si').addEventListener('click', async () => {
   $('confirmar').close();
   esperar('Publicando…');
   try {
-    const r = await api('/api/publicar', { publicacion: leerPublicacion(), fotos: fotosParaEnviar() });
+    // `registro` le permite al Worker no crear otra si esto mismo ya salió y la respuesta se perdió.
+    const r = await api('/api/publicar', { publicacion: leerPublicacion(), fotos: fotosParaEnviar(), registro: estado.registroId });
+    if (!r.id) throw Object.assign(new Error('La respuesta llegó incompleta.'), { incierto: true });
     estado.estadoReg = 'publicada';
     const items = r.items || [];
     await guardar({ ml: { id: r.id, permalink: r.permalink, ...(items.length > 1 ? { items } : {}) } });
     mostrarListo(r, r.avisoDescripcion, items, r.fallaron || []);
   } catch (e) {
-    avisos($('resultado-revision'), 'error', `No se publicó: ${e.message}`);
+    avisos($('resultado-revision'), 'error', textoFalloPublicar(e));
   } finally {
     esperar('');
   }

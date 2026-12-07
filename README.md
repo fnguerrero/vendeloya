@@ -29,7 +29,7 @@ El flujo de punta a punta:
 2. **`/api/analizar`.** Una llamada a Claude con las fotos devuelve qué es, el título, la condición, la descripción y un precio estimado. Después, el predictor de MercadoLibre (`domain_discovery`) da 3 categorías posibles. Se traen los atributos de la primera y una segunda llamada a Claude, sin fotos y con poco esfuerzo, completa la ficha técnica. El precio se intenta sacar de la búsqueda de MercadoLibre; si está cerrada, queda el de la IA marcado como estimado.
 3. **Revisión.** Todo es editable. Al cambiar de categoría se trae la ficha nueva.
 4. **`/api/revisar`.** Sube las fotos (y no las vuelve a subir después) y llama a `POST /items/validate`. **No publica nada.**
-5. **`/api/publicar`.** Solo se habilita si la última revisión dio OK y no se tocó nada después, y pide confirmación. Hace `POST /items` y después la descripción.
+5. **`/api/publicar`.** Solo se habilita si la última revisión dio OK y no se tocó nada después, y pide confirmación. Hace `POST /items` y después la descripción. Si la respuesta se pierde (se cortó la señal), la app dice que no sabe si salió; al publicar otra vez lo mismo desde el mismo registro, dentro de la hora, el Worker devuelve la publicación que ya existe en vez de crear otra (clave `publicado:` del KV). No cubre un corte del propio Worker entre el `POST /items` y esa anotación.
 
 ### Historial y borradores
 

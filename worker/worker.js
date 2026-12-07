@@ -46,7 +46,7 @@ import * as registros from './registros.js';
 import * as avisos from './avisos.js';
 import { idItemValido, itemEliminado, fichaImportable, agruparItems, registroImportado } from './importacion.js';
 import { validarMensaje, errorDeVentas, indiceDeRegistros, fichaVenta, fichaMensaje, ordenarMensajes, bloqueoDeConversacion } from './ventas.js';
-import { elegirAtributos, armarItem, faltantes, precioDeReferencia, redondearPrecio, erroresML, limpiarDescripcion, aplicarGtin, aplicarDefaults, separarCausas, armarSeguimiento, estadoPublicacion, cambioPublicacion, validarRespuesta, elegirParecidos, leerComisiones, leerVisitas, bloqueoPorPermisos, mensajePermisoPreguntas, paraHuella, marcarValidado, estaValidado, gastarValidacion, CONDICIONES, requisitosDeGuia, armarBusquedaGuia, elegirGuia, filaDeGuia, tallesDeGuia, aplicarGuia, validarDescripcion, limpiarVariantes, conVariante, fotosDeVariante, etiquetaVariante, itemsDeRegistro, juntarSeguimiento, leerCondicionales, atributoParaML } from './logica.js';
+import { elegirAtributos, armarItem, faltantes, precioDeReferencia, redondearPrecio, erroresML, limpiarDescripcion, aplicarGtin, aplicarDefaults, separarCausas, armarSeguimiento, estadoPublicacion, cambioPublicacion, validarRespuesta, elegirParecidos, leerComisiones, leerVisitas, bloqueoPorPermisos, mensajePermisoPreguntas, paraHuella, marcarValidado, estaValidado, gastarValidacion, anotarPublicado, yaPublicado, CONDICIONES, requisitosDeGuia, armarBusquedaGuia, elegirGuia, filaDeGuia, tallesDeGuia, aplicarGuia, validarDescripcion, limpiarVariantes, conVariante, fotosDeVariante, etiquetaVariante, itemsDeRegistro, juntarSeguimiento, leerCondicionales, atributoParaML } from './logica.js';
 
 const MAX_ITEMS_VISITAS = 30;
 /* Un Worker puede hacer 50 pedidos afuera por invocación (plan gratis). La reserva es para renovar el token y demás. */
@@ -769,10 +769,30 @@ async function prepararPublicacion(env, cuerpo, ctx = {}) {
   return { cuerpoItem, sello, descripcion: limpiarDescripcion(p.descripcion) };
 }
 
-/** Publica de verdad un ítem ya preparado y comprobado. */
-async function emitirPublicacion(env, { cuerpoItem, sello, descripcion }) {
-  const { datos: item } = await ml(env, '/items', { metodo: 'POST', cuerpo: cuerpoItem });
-  await gastarValidacion(env.KV, sello);
+/**
+ * Publica de verdad un ítem ya preparado y comprobado. Con `registro` (el de la app), si ese mismo contenido ya salió
+ * en un intento anterior se devuelve aquella publicación (`yaHabiaSalido`) y no se crea otra.
+ */
+async function emitirPublicacion(env, { cuerpoItem, sello, descripcion }, registro) {
+  const intento = registro ? { registro, sello } : null;
+  const previo = intento && await yaPublicado(env.KV, intento);
+  if (previo) return { ...previo, avisoDescripcion: null, yaHabiaSalido: true };
+
+  let item;
+  try {
+    ({ datos: item } = await ml(env, '/items', { metodo: 'POST', cuerpo: cuerpoItem }));
+    if (!item?.id) throw Object.assign(new Error('MercadoLibre no dijo qué publicación creó.'), { status: 502 });
+  } catch (e) {
+    // Un 4xx es un «no». Un corte o un error del lado de MercadoLibre no dice si la creó.
+    if (!(e.status >= 400 && e.status < 500)) e.incierto = true;
+    throw e;
+  }
+  // Ya existe: de acá en adelante nada puede terminar en error, o la app diría que no se publicó.
+  const anotado = await Promise.allSettled([
+    intento && anotarPublicado(env.KV, intento, { id: item.id, permalink: item.permalink, estado: item.status }),
+    gastarValidacion(env.KV, sello)
+  ]);
+  for (const r of anotado) if (r.status === 'rejected') console.log('publicar: salió', item.id, 'pero no se pudo anotar:', r.reason?.message);
 
   // La descripción va aparte y después: si falla, la publicación ya existe y se avisa.
   let avisoDescripcion = null;
@@ -793,7 +813,8 @@ async function emitirPublicacion(env, { cuerpoItem, sello, descripcion }) {
  */
 async function publicar(env, cuerpo) {
   const variantes = limpiarVariantes(cuerpo.publicacion?.talles);
-  if (!variantes.length) return emitirPublicacion(env, await prepararPublicacion(env, cuerpo));
+  const registro = typeof cuerpo.registro === 'string' ? cuerpo.registro.slice(0, 80) : '';
+  if (!variantes.length) return emitirPublicacion(env, await prepararPublicacion(env, cuerpo), registro);
 
   const p = cuerpo.publicacion;
   if ((cuerpo.fotos || []).some(f => !f.id)) throw Object.assign(new Error(SIN_REVISAR), { status: 412 });
@@ -815,13 +836,13 @@ async function publicar(env, cuerpo) {
   const fallaron = [];
   for (const { quien, prep } of preparados) {
     try {
-      const r = await emitirPublicacion(env, prep);
+      const r = await emitirPublicacion(env, prep, registro);
       items.push({ ...quien, ...r });
     } catch (e) {
-      fallaron.push({ ...quien, error: e.message });
+      fallaron.push({ ...quien, error: e.message, ...(e.incierto ? { incierto: true } : {}) });
     }
   }
-  if (!items.length) throw Object.assign(new Error(`No salió ningún talle. ${fallaron[0].error}`), { status: 502 });
+  if (!items.length) throw Object.assign(new Error(`No salió ningún talle. ${fallaron[0].error}`), { status: 502, incierto: fallaron.some(f => f.incierto) });
   const primero = items[0];
   return { id: primero.id, permalink: primero.permalink, estado: primero.estado, avisoDescripcion: items.find(i => i.avisoDescripcion)?.avisoDescripcion || null, items, fallaron };
 }
@@ -1111,7 +1132,7 @@ export default {
     catch (e) { console.log('avisos', e.status || 500, e.message); }
   },
 
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
 
     if (url.pathname === '/oauth/start') return oauthStart(request, env);
@@ -1175,12 +1196,15 @@ export default {
         '/api/avisos/suscribir': avisos.suscribir, '/api/avisos/desuscribir': avisos.desuscribir, '/api/avisos/prueba': avisos.prueba };
       const ruta = rutas[url.pathname];
       if (!ruta) return json({ error: 'No existe.' }, 404, origen);
-      return json(await ruta(env, cuerpo), 200, origen);
+      const hecho = ruta(env, cuerpo);
+      // Publicar sigue hasta anotar lo que salió aunque el celu se quede sin señal a mitad de camino.
+      if (ruta === publicar) ctx?.waitUntil(hecho.catch(() => {}));
+      return json(await hecho, 200, origen);
     } catch (e) {
       // En ventas la respuesta de MercadoLibre puede nombrar a quien compró: no va al log ni como detalle.
       const privado = url.pathname.startsWith('/api/ventas');
       console.log(...(privado ? ['/api/ventas', e.status || 500] : [url.pathname, e.status || 500, e.message]));
-      return json({ error: e.message, detalle: privado ? null : e.ml || null }, e.status && e.status < 600 ? e.status : 500, origen);
+      return json({ error: e.message, detalle: privado ? null : e.ml || null, ...(e.incierto ? { incierto: true } : {}) }, e.status && e.status < 600 ? e.status : 500, origen);
     }
   }
 };

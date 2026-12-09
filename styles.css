@@ -609,7 +609,8 @@ dialog.config .titulo-seccion h2 { margin: 0; }
 /* Revisión: usar la foto que se está mirando de portada */
 .foto-principal { position: relative; }
 .usar-portada {
-  position: absolute; left: 8px; bottom: 8px; padding: 5px 10px; border: 0; border-radius: 999px;
+  /* Arriba: abajo está «Editar foto» y en la columna angosta de la compu no entran los dos en un renglón. */
+  position: absolute; left: 8px; top: 8px; padding: 5px 10px; border: 0; border-radius: 999px;
   background: rgba(0, 0, 0, .65); color: #fff; font: inherit; font-size: .8rem; font-weight: 700; cursor: pointer;
 }
 .usar-portada:hover { background: rgba(0, 0, 0, .8); }

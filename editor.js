@@ -1,7 +1,8 @@
 /* ============================================================
    editor.js — el editor de fotos de VendeloYa.
 
-   Recortar (con proporciones), girar, ajustar brillo / contraste /
+   Recortar (con proporciones), dejarla cuadrada (recortando o
+   completando con blanco), girar, ajustar brillo / contraste /
    saturación / nitidez y mover la foto (portada, orden, sacar).
    Todo es manual: nada se mejora solo, y la foto original queda
    guardada para poder volver a ella.
@@ -24,6 +25,7 @@ const editor = {
   aspecto: null,        // ancho / alto, o null si es libre
   ajustes: { ...AJUSTES_CERO },
   girado: false,        // se giró la foto en esta edición
+  completar: false,     // se completa con blanco hasta quedar cuadrada
   pendiente: 0
 };
 
@@ -95,26 +97,37 @@ function armarVista() {
   const caja = $('editor-escena');
   const maxW = Math.max(200, caja.clientWidth - 8);
   const maxH = Math.max(200, Math.min(innerHeight * 0.52, 620));
-  editor.escala = Math.min(1, LADO_VISTA / Math.max(t.width, t.height), maxW / t.width, maxH / t.height);
+  // Completando con blanco, lo que se ve es el cuadrado entero.
+  const lado = Math.max(t.width, t.height);
+  const [ancho, alto] = editor.completar ? [lado, lado] : [t.width, t.height];
+  editor.escala = Math.min(1, LADO_VISTA / lado, maxW / ancho, maxH / alto);
   editor.vista = nuevoLienzo(t.width * editor.escala, t.height * editor.escala);
   const v = editor.vista.getContext('2d', { willReadFrequently: true });
   v.drawImage(t, 0, 0, editor.vista.width, editor.vista.height);
   editor.base = v.getImageData(0, 0, editor.vista.width, editor.vista.height);
   const lienzo = $('editor-lienzo');
-  lienzo.width = editor.vista.width;
-  lienzo.height = editor.vista.height;
+  lienzo.width = Math.max(1, Math.round(ancho * editor.escala));
+  lienzo.height = Math.max(1, Math.round(alto * editor.escala));
   lienzo.style.width = `${lienzo.width}px`;
   lienzo.style.height = `${lienzo.height}px`;
+  $('editor-blanco').disabled = t.width === t.height;   // ya cuadrada: no hay nada que completar
   pintarVista();
   pintarRecorte();
 }
 
-function pintarVista() {
+/** Pone los píxeles de la foto en el lienzo; completando con blanco, centrados sobre blanco. */
+function ponerEnLienzo(datos) {
   const lienzo = $('editor-lienzo');
   const ctx = lienzo.getContext('2d', { willReadFrequently: true });
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, lienzo.width, lienzo.height);
+  ctx.putImageData(datos, Math.round((lienzo.width - datos.width) / 2), Math.round((lienzo.height - datos.height) / 2));
+}
+
+function pintarVista() {
   const copia = new ImageData(new Uint8ClampedArray(editor.base.data), editor.base.width, editor.base.height);
   const con = hayAjustes(editor.ajustes);
-  ctx.putImageData(con ? aplicarAjustes(copia, editor.ajustes) : copia, 0, 0);
+  ponerEnLienzo(con ? aplicarAjustes(copia, editor.ajustes) : copia);
   $('editor-ver-antes').hidden = !con;   // "Antes" solo tiene sentido con algo aplicado
 }
 
@@ -166,9 +179,11 @@ function pintarRecorte() {
   const r = editor.recorte;
   const el = $('editor-recorte');
   const W = vistaAncho(), H = vistaAlto();
+  el.hidden = editor.completar;   // completando con blanco no se corta nada
   Object.assign(el.style, { left: `${r.x * W}px`, top: `${r.y * H}px`, width: `${r.w * W}px`, height: `${r.h * H}px` });
-  // Lo que queda de recorte, en píxeles reales, para saber si la foto queda chica.
-  const px = [Math.round(r.w * editor.trabajo.width), Math.round(r.h * editor.trabajo.height)];
+  // Cómo queda, en píxeles reales, para saber si la foto queda chica.
+  const t = editor.trabajo, lado = Math.max(t.width, t.height);
+  const px = editor.completar ? [lado, lado] : [Math.round(r.w * t.width), Math.round(r.h * t.height)];
   $('editor-medidas').textContent = `${px[0]} × ${px[1]} px`;
   $('editor-medidas').classList.toggle('chica', Math.max(...px) < LADO_MINIMO);
 }
@@ -242,6 +257,33 @@ function iniciarArrastre(e) {
 }
 $('editor-recorte').addEventListener('pointerdown', iniciarArrastre);
 
+/* ---------- completar con blanco ---------- */
+
+function marcarCompletar(si) {
+  editor.completar = si;
+  $('editor-blanco').classList.toggle('activo', si);
+  $('editor-blanco').setAttribute('aria-pressed', String(si));
+}
+
+/** La foto entera en un cuadrado blanco (o dejar de hacerlo). Se guarda recién con Aplicar. */
+function completarConBlanco(si) {
+  if (editor.completar === si) return;
+  marcarCompletar(si);
+  if (si) { recorteCompleto(); elegirAspecto(''); }
+  armarVista();
+}
+
+/** El lienzo centrado en un cuadrado blanco de su lado mayor: no corta ni agranda la foto. */
+function enCuadradoBlanco(foto) {
+  const lado = Math.max(foto.width, foto.height);
+  const cuadro = nuevoLienzo(lado, lado);
+  const c = cuadro.getContext('2d');
+  c.fillStyle = '#fff';
+  c.fillRect(0, 0, lado, lado);
+  c.drawImage(foto, Math.round((lado - foto.width) / 2), Math.round((lado - foto.height) / 2));
+  return cuadro;
+}
+
 /* ---------- girar y restablecer ---------- */
 
 function girarTrabajo(sentido) {
@@ -275,6 +317,7 @@ function pintarAjustes() {
 async function restablecer() {
   const f = estado.fotos[editor.idx];
   editor.ajustes = { ...AJUSTES_CERO };
+  marcarCompletar(false);
   pintarAjustes();
   await cargarTrabajo(f.dataUrl);
   recorteCompleto();
@@ -321,13 +364,14 @@ function exportar() {
   const c = salida.getContext('2d', { willReadFrequently: true });
   c.drawImage(t, sx, sy, sw, sh, 0, 0, salida.width, salida.height);
   if (hayAjustes(editor.ajustes)) c.putImageData(aplicarAjustes(c.getImageData(0, 0, salida.width, salida.height), editor.ajustes), 0, 0);
-  return salida.toDataURL('image/jpeg', 0.9);
+  // El blanco se suma después de los ajustes: el margen queda blanco aunque se baje el brillo.
+  return (editor.completar ? enCuadradoBlanco(salida) : salida).toDataURL('image/jpeg', 0.9);
 }
 
-/** ¿Hay algo para aplicar? (recorte, ajustes o giro respecto de lo que está en la foto). */
+/** ¿Hay algo para aplicar? (recorte, blanco, ajustes o giro respecto de lo que está en la foto). */
 function huboCambios() {
   const r = editor.recorte;
-  return !!(hayAjustes(editor.ajustes) || editor.girado || r.x > 0.0005 || r.y > 0.0005 || r.w < 0.999 || r.h < 0.999);
+  return !!(hayAjustes(editor.ajustes) || editor.girado || editor.completar || r.x > 0.0005 || r.y > 0.0005 || r.w < 0.999 || r.h < 0.999);
 }
 
 function aplicarEdicion() {
@@ -360,13 +404,16 @@ $('editor-mejorar').addEventListener('click', () => {
 /* Mantener apretado "Antes": la foto sin ajustes; al soltar, vuelve. */
 function verAntes(mostrar) {
   if (!editor.base) return;
-  if (mostrar) $('editor-lienzo').getContext('2d', { willReadFrequently: true }).putImageData(editor.base, 0, 0);
+  if (mostrar) ponerEnLienzo(editor.base);
   else pintarVista();
 }
 $('editor-ver-antes').addEventListener('pointerdown', e => { e.preventDefault(); verAntes(true); });
 $('editor-ver-antes').addEventListener('keydown', e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); verAntes(true); } });
 for (const ev of ['pointerup', 'pointerleave', 'pointercancel', 'keyup']) $('editor-ver-antes').addEventListener(ev, () => verAntes(false));
-for (const b of document.querySelectorAll('#editor [data-aspecto]')) b.addEventListener('click', () => elegirAspecto(b.dataset.aspecto));
+// Elegir un recorte deja de completar con blanco: son dos formas distintas y se usa una.
+for (const b of document.querySelectorAll('#editor [data-aspecto]')) b.addEventListener('click', () => { completarConBlanco(false); elegirAspecto(b.dataset.aspecto); });
+$('editor-llenar').addEventListener('click', () => { completarConBlanco(false); elegirAspecto('1'); });
+$('editor-blanco').addEventListener('click', () => completarConBlanco(!editor.completar));
 for (const clave of Object.keys(AJUSTES_CERO)) {
   $(`aj-${clave}`).addEventListener('input', e => {
     editor.ajustes[clave] = Number(e.target.value);

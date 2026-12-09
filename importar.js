@@ -99,7 +99,7 @@
         catch { perdidas++; continue; }
       }
       nuevoIndice.set(i, copia.length);
-      copia.push({ dataUrl });
+      copia.push(f.zona ? { dataUrl, zona: f.zona } : { dataUrl });   // el margen blanco se sigue cuidando en la copia
     }
     if (!perdidas || !publicacion?.talles?.length) return { fotos: copia, publicacion, perdidas, bajadas };
     const talles = publicacion.talles.map(v => {

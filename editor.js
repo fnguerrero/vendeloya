@@ -8,7 +8,8 @@
    guardada para poder volver a ella.
 
    Usa lo de app.js (estado, MAX_FOTOS, LADO_FOTO, LADO_MINIMO,
-   hacerPortada, moverFoto, fotosCambiaron, toast, $).
+   hacerPortada, moverFoto, fotosCambiaron, toast, $). app.js usa
+   girarZona (al rotar una foto desde la miniatura).
    ============================================================ */
 
 const AJUSTES_CERO = { brillo: 0, contraste: 0, saturacion: 0, nitidez: 0 };
@@ -26,6 +27,7 @@ const editor = {
   ajustes: { ...AJUSTES_CERO },
   girado: false,        // se giró la foto en esta edición
   completar: false,     // se completa con blanco hasta quedar cuadrada
+  zona: null,           // en una ya completada: dónde está la foto (fracciones); afuera es margen blanco
   pendiente: 0
 };
 
@@ -127,7 +129,7 @@ function ponerEnLienzo(datos) {
 function pintarVista() {
   const copia = new ImageData(new Uint8ClampedArray(editor.base.data), editor.base.width, editor.base.height);
   const con = hayAjustes(editor.ajustes);
-  ponerEnLienzo(con ? aplicarAjustes(copia, editor.ajustes) : copia);
+  ponerEnLienzo(con ? blanquearMargen(aplicarAjustes(copia, editor.ajustes), editor.zona) : copia);
   $('editor-ver-antes').hidden = !con;   // "Antes" solo tiene sentido con algo aplicado
 }
 
@@ -182,14 +184,23 @@ function pintarRecorte() {
   el.hidden = editor.completar;   // completando con blanco no se corta nada
   Object.assign(el.style, { left: `${r.x * W}px`, top: `${r.y * H}px`, width: `${r.w * W}px`, height: `${r.h * H}px` });
   // Cómo queda, en píxeles reales, para saber si la foto queda chica.
-  const t = editor.trabajo, lado = Math.max(t.width, t.height);
-  const px = editor.completar ? [lado, lado] : [Math.round(r.w * t.width), Math.round(r.h * t.height)];
+  const t = editor.trabajo, lado = Math.max(t.width, t.height), p = recorteEnPixeles();
+  const px = editor.completar ? [lado, lado] : [p.w, p.h];
   $('editor-medidas').textContent = `${px[0]} × ${px[1]} px`;
   $('editor-medidas').classList.toggle('chica', Math.max(...px) < LADO_MINIMO);
 }
 
 function recorteCompleto() {
   editor.recorte = { x: 0, y: 0, w: 1, h: 1 };
+}
+
+/** El recorte en píxeles de la foto. Con 1:1 los dos lados salen iguales: las fracciones vienen
+ *  de la vista, que tiene los lados redondeados, y al pasarlas pueden diferir en 1 o 2 px. */
+function recorteEnPixeles() {
+  const t = editor.trabajo, r = editor.recorte;
+  let w = Math.max(1, Math.round(r.w * t.width)), h = Math.max(1, Math.round(r.h * t.height));
+  if (editor.aspecto === 1) w = h = Math.min(w, h);
+  return { x: Math.round(r.x * t.width), y: Math.round(r.y * t.height), w, h };
 }
 
 /** El rectángulo más grande con esa proporción, centrado en la foto. */
@@ -284,6 +295,47 @@ function enCuadradoBlanco(foto) {
   return cuadro;
 }
 
+/* ---------- margen blanco ya guardado ---------- */
+/* Una foto completada con blanco se acuerda de dónde está la foto de verdad (`zona`, en
+   fracciones), para que los ajustes de una edición posterior tampoco pinten el margen. */
+
+/** La parte de la zona que queda dentro del corte, en fracciones del corte. */
+function zonaEnCorte(zona, corte) {
+  const x = Math.max(zona.x, corte.x), y = Math.max(zona.y, corte.y);
+  const w = Math.max(0, Math.min(zona.x + zona.w, corte.x + corte.w) - x);
+  const h = Math.max(0, Math.min(zona.y + zona.h, corte.y + corte.h) - y);
+  return { x: (x - corte.x) / corte.w, y: (y - corte.y) / corte.h, w: w / corte.w, h: h / corte.h };
+}
+
+/** La zona de una foto de w × h después de centrarla en el cuadrado blanco. */
+function zonaEnCuadrado(zona, w, h) {
+  const lado = Math.max(w, h);
+  return {
+    x: (Math.round((lado - w) / 2) + zona.x * w) / lado, y: (Math.round((lado - h) / 2) + zona.y * h) / lado,
+    w: zona.w * w / lado, h: zona.h * h / lado
+  };
+}
+
+/** La zona después de girar la foto 90° (sentido > 0: a la derecha). */
+function girarZona(z, sentido) {
+  if (!z) return null;
+  return sentido > 0 ? { x: 1 - z.y - z.h, y: z.x, w: z.h, h: z.w } : { x: z.y, y: 1 - z.x - z.w, w: z.h, h: z.w };
+}
+
+/** Deja blanco lo que está fuera de la zona. */
+function blanquearMargen(datos, zona) {
+  if (!zona) return datos;
+  const { width: W, height: H, data: d } = datos;
+  const x0 = Math.round(zona.x * W), x1 = Math.round((zona.x + zona.w) * W);
+  const y0 = Math.round(zona.y * H), y1 = Math.round((zona.y + zona.h) * H);
+  for (let y = 0; y < H; y++) {
+    const ini = y * W * 4, fin = ini + W * 4;
+    if (y < y0 || y >= y1) d.fill(255, ini, fin);
+    else { d.fill(255, ini, ini + x0 * 4); d.fill(255, ini + x1 * 4, fin); }
+  }
+  return datos;
+}
+
 /* ---------- girar y restablecer ---------- */
 
 function girarTrabajo(sentido) {
@@ -293,6 +345,7 @@ function girarTrabajo(sentido) {
   if (sentido > 0) { c.translate(g.width, 0); c.rotate(Math.PI / 2); } else { c.translate(0, g.height); c.rotate(-Math.PI / 2); }
   c.drawImage(t, 0, 0);
   editor.trabajo = g;
+  editor.zona = girarZona(editor.zona, sentido);
   recorteCompleto();
   editor.aspecto = null;
   elegirAspecto('');
@@ -320,6 +373,7 @@ async function restablecer() {
   marcarCompletar(false);
   pintarAjustes();
   await cargarTrabajo(f.dataUrl);
+  editor.zona = f.zona || null;
   recorteCompleto();
   elegirAspecto('');
   armarVista();
@@ -355,31 +409,39 @@ function pintarOrden() {
   $('editor-original').hidden = !estado.fotos[i]?.original;
 }
 
+/** La foto editada y, si le queda margen blanco, dónde está la foto adentro. */
 function exportar() {
-  const t = editor.trabajo, r = editor.recorte;
-  const sx = Math.round(r.x * t.width), sy = Math.round(r.y * t.height);
-  const sw = Math.max(1, Math.round(r.w * t.width)), sh = Math.max(1, Math.round(r.h * t.height));
+  const t = editor.trabajo;
+  const { x: sx, y: sy, w: sw, h: sh } = recorteEnPixeles();
+  let zona = editor.zona && zonaEnCorte(editor.zona, { x: sx / t.width, y: sy / t.height, w: sw / t.width, h: sh / t.height });
   const esc = Math.min(1, LADO_FOTO / Math.max(sw, sh));
   const salida = nuevoLienzo(sw * esc, sh * esc);
   const c = salida.getContext('2d', { willReadFrequently: true });
   c.drawImage(t, sx, sy, sw, sh, 0, 0, salida.width, salida.height);
-  if (hayAjustes(editor.ajustes)) c.putImageData(aplicarAjustes(c.getImageData(0, 0, salida.width, salida.height), editor.ajustes), 0, 0);
+  if (hayAjustes(editor.ajustes)) c.putImageData(blanquearMargen(aplicarAjustes(c.getImageData(0, 0, salida.width, salida.height), editor.ajustes), zona), 0, 0);
   // El blanco se suma después de los ajustes: el margen queda blanco aunque se baje el brillo.
-  return (editor.completar ? enCuadradoBlanco(salida) : salida).toDataURL('image/jpeg', 0.9);
+  if (editor.completar) zona = zonaEnCuadrado(zona || { x: 0, y: 0, w: 1, h: 1 }, salida.width, salida.height);
+  const dataUrl = (editor.completar ? enCuadradoBlanco(salida) : salida).toDataURL('image/jpeg', 0.9);
+  // Si la zona ocupa toda la foto, ya no hay margen que cuidar.
+  return { dataUrl, zona: zona && (zona.w < 0.999999 || zona.h < 0.999999) ? zona : null };
 }
 
 /** ¿Hay algo para aplicar? (recorte, blanco, ajustes o giro respecto de lo que está en la foto). */
 function huboCambios() {
-  const r = editor.recorte;
-  return !!(hayAjustes(editor.ajustes) || editor.girado || editor.completar || r.x > 0.0005 || r.y > 0.0005 || r.w < 0.999 || r.h < 0.999);
+  const t = editor.trabajo, p = recorteEnPixeles();   // en píxeles: sacar 1 px también es un cambio
+  return !!(hayAjustes(editor.ajustes) || editor.girado || editor.completar || p.x > 0 || p.y > 0 || p.w < t.width || p.h < t.height);
 }
 
 function aplicarEdicion() {
   const f = estado.fotos[editor.idx];
-  if (!f || !huboCambios()) { $('editor').close(); return; }
-  const url = exportar();
-  f.original = f.original || f.dataUrl;   // la primera vez se guarda la original
-  f.dataUrl = url;
+  if (!f || !editor.trabajo || !huboCambios()) { $('editor').close(); return; }
+  const { dataUrl, zona } = exportar();
+  if (!f.original) {                       // la primera vez se guarda la original (con su margen, si ya lo traía)
+    f.original = f.dataUrl;
+    if (f.zona) f.zonaOriginal = f.zona;
+  }
+  f.dataUrl = dataUrl;
+  if (zona) f.zona = zona; else delete f.zona;
   delete f.id;                            // cambió: MercadoLibre la tiene que volver a subir
   editor.girado = false;
   $('editor').close();
@@ -433,7 +495,9 @@ $('editor-original').addEventListener('click', () => {
   const f = estado.fotos[editor.idx];
   if (!f?.original) return;
   f.dataUrl = f.original;
+  if (f.zonaOriginal) f.zona = f.zonaOriginal; else delete f.zona;
   delete f.original;
+  delete f.zonaOriginal;
   delete f.id;
   $('editor').close();
   fotosCambiaron({ portada: editor.idx === 0 });

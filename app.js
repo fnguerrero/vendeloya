@@ -442,6 +442,7 @@ async function rotarFoto(i) {
   const f = estado.fotos[i];
   try {
     f.dataUrl = await girar(f.dataUrl);
+    if (f.zona) f.zona = girarZona(f.zona, 1);   // el margen blanco gira con la foto
     delete f.id; // ya no es la que subió MercadoLibre
   } catch (e) { toast(e.message); }
   dibujarFotos();
@@ -727,7 +728,7 @@ async function cargarColaGuardada() {
 
 async function sumarAColaYa() {
   if (!estado.fotos.length || cola.length >= MAX_COLA) return;
-  const fotos = estado.fotos.map(f => ({ dataUrl: f.dataUrl }));
+  const fotos = estado.fotos.map(fotoDeCola);
   const thumb = await escalar(fotos[0].dataUrl, LADO_THUMB, 0.7).then(m => m.dataUrl).catch(() => '');
   cola.push({ numero: ++colaNumero, fotos, thumb, estado: 'pendiente' });
   estado.fotos = [];
@@ -1310,6 +1311,16 @@ function colaPorPerder(cola) {
   return (cola || []).filter(c => c.estado !== 'lista').length;
 }
 /**
+ * Lo que pasa de una foto a la cola: la que se usa y, si se editó, la original (para poder volver a ella)
+ * y dónde está el margen blanco. El id de MercadoLibre no pasa.
+ */
+function fotoDeCola(f) {
+  const foto = { dataUrl: f.dataUrl };
+  if (typeof f.original === 'string' && f.original.startsWith('data:image/')) foto.original = f.original;
+  for (const c of ['zona', 'zonaOriginal']) if (['x', 'y', 'w', 'h'].every(k => Number.isFinite(f[c]?.[k]))) foto[c] = f[c];
+  return foto;
+}
+/**
  * Lo que se guarda de la cola en el dispositivo (IndexedDB). Lo que estaba armándose vuelve a "pendiente"; lo que ya está
  * listo pierde las fotos (ya están en su borrador del historial) y conserva el id y el título.
  */
@@ -1317,7 +1328,7 @@ function colaParaGuardar(cola, max = 10) {
   return (cola || []).slice(0, max).map(c => {
     const base = { numero: c.numero, thumb: c.thumb || '', estado: c.estado === 'armando' ? 'pendiente' : c.estado };
     if (c.estado === 'lista') return { ...base, id: c.id, titulo: c.titulo || '', visto: !!c.visto };
-    return { ...base, fotos: (c.fotos || []).map(f => ({ dataUrl: f.dataUrl })), error: c.estado === 'error' ? (c.error || '') : '' };
+    return { ...base, fotos: (c.fotos || []).map(fotoDeCola), error: c.estado === 'error' ? (c.error || '') : '' };
   });
 }
 /** La cola a partir de lo guardado, descartando lo que no tenga la forma esperada (nunca rompe el arranque). */
@@ -1333,7 +1344,7 @@ function colaRestaurada(guardada, max = 10) {
       cola.push({ numero: g.numero, thumb, estado: 'lista', id: g.id, titulo: typeof g.titulo === 'string' ? g.titulo : '', visto: !!g.visto, fotos: [] });
       continue;
     }
-    const fotos = (Array.isArray(g.fotos) ? g.fotos : []).filter(f => typeof f?.dataUrl === 'string' && f.dataUrl.startsWith('data:image/')).map(f => ({ dataUrl: f.dataUrl }));
+    const fotos = (Array.isArray(g.fotos) ? g.fotos : []).filter(f => typeof f?.dataUrl === 'string' && f.dataUrl.startsWith('data:image/')).map(fotoDeCola);
     if (!fotos.length) continue;
     cola.push({ numero: g.numero, thumb, estado: g.estado, fotos, error: g.estado === 'error' && typeof g.error === 'string' ? g.error : '' });
   }

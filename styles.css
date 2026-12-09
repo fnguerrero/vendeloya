@@ -477,7 +477,7 @@ dialog.config .titulo-seccion h2 { margin: 0; }
    ========================================================= */
 
 /* 4. Foto principal grande + miniaturas */
-.foto-principal { margin: 4px 0 0; border-radius: var(--radio); overflow: hidden; background: var(--fondo); aspect-ratio: 4 / 3; }
+.foto-principal { margin: 4px 0 0; border: 1px solid var(--borde); border-radius: var(--radio); overflow: hidden; background: var(--tarjeta); aspect-ratio: 4 / 3; }   /* sin gris alrededor: parecía parte de la foto */
 .foto-principal img { width: 100%; height: 100%; object-fit: contain; display: block; }
 .col-ia .tira { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin: 8px 0 0; }
 .col-ia .tira:empty { display: none; }

@@ -3210,6 +3210,8 @@ await testA('importar (front): copiarFotos baja las de MercadoLibre, deja las pr
   assert.deepEqual(mal.publicacion.talles, [{ talle: '40' }, { talle: '41', fotos: [1] }, { talle: '42' }]);
   assert.deepEqual(publicacion.talles[0].fotos, [0], 'no muta el original');
   assert.deepEqual((await ImportarML.copiarFotos(undefined, undefined, async () => '')).fotos, []);
+  const zona = { x: 0, y: 0.25, w: 1, h: 0.5 };
+  assert.deepEqual((await ImportarML.copiarFotos([{ dataUrl: 'data:p', zona, id: 'F' }], undefined, async () => '')).fotos, [{ dataUrl: 'data:p', zona }], 'el margen blanco pasa a la copia');
 });
 
 /** El diálogo real con un DOM mínimo y una API que contesta lo que se le diga (o queda esperando). */
@@ -5528,15 +5530,15 @@ await testA('publicar: si el guardado falla no pide confirmar; con errores de la
 /* ---------- editor de fotos: dejarla cuadrada (editor.js real, con lienzos de mentira) ---------- */
 
 /** El editor abierto sobre una foto de `medidas`; los lienzos anotan lo que se les dibuja. */
-async function montarEditor(medidas = '1200x675') {
+async function montarEditor(medidas = '1200x675', pantalla = 800) {
   const salidas = [], elementos = {};
   const lienzo = (el = {}) => {
     el.ops = [];
     const ctx = {
       fillRect: (...a) => el.ops.push(['fill', ctx.fillStyle, ...a]),
       drawImage: (img, ...a) => el.ops.push(['draw', img, ...a]),
-      getImageData: (x, y, w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }),
-      putImageData() {}, translate() {}, rotate() {}
+      getImageData: (x, y, w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4).fill(255) }),   // todo blanco
+      putImageData: datos => el.ops.push(['put', datos]), translate() {}, rotate() {}
     };
     el.getContext = () => ctx;
     el.toDataURL = () => { salidas.push(el); return `data:image/jpeg;fake,${el.width}x${el.height}`; };
@@ -5549,7 +5551,10 @@ async function montarEditor(medidas = '1200x675') {
       get classList() { return { toggle: (c, si) => (si ? this.clases.add(c) : this.clases.delete(c)) }; },
       setAttribute(k, v) { this.atributos[k] = v; },
       addEventListener: (ev, fn) => (oyentes[ev] ||= []).push(fn),
-      click() { for (const fn of oyentes.click || []) fn({}); },
+      removeEventListener: (ev, fn) => { oyentes[ev] = (oyentes[ev] || []).filter(x => x !== fn); },
+      disparar(ev, datos = {}) { for (const fn of oyentes[ev] || []) fn(datos); },
+      getBoundingClientRect: () => ({ left: 0, top: 0 }), setPointerCapture() {},
+      click() { this.disparar('click', {}); },
       showModal() { this.open = true; }, close() { this.open = false; }
     };
   };
@@ -5561,11 +5566,11 @@ async function montarEditor(medidas = '1200x675') {
   const estado = { fotos: [{ dataUrl: original, id: 'p1' }] };
   const deps = {
     $, estado, document: { createElement: () => lienzo(), querySelectorAll: () => aspectos }, Image: Foto, ImageData: Pixeles,
-    addEventListener() {}, requestAnimationFrame: () => 0, innerHeight: 800, LADO_FOTO: 1200, LADO_MINIMO: 500,
+    addEventListener() {}, requestAnimationFrame: () => 0, innerHeight: pantalla, LADO_FOTO: 1200, LADO_MINIMO: 500,
     toast() {}, fotosCambiaron() {}, moverFoto() {}
   };
   const fuente = readFileSync(new URL('../editor.js', import.meta.url), 'utf8');
-  const m = new Function(...Object.keys(deps), `${fuente}\nreturn { editor, abrirEditor, huboCambios };`)(...Object.values(deps));
+  const m = new Function(...Object.keys(deps), `${fuente}\nreturn { editor, abrirEditor, huboCambios, girarZona };`)(...Object.values(deps));
   await m.abrirEditor(0);
   return { ...m, $, estado, salidas, aspectos, original, tocar: id => $(id).click() };
 }
@@ -5593,7 +5598,7 @@ await testA('editor: «Completar con blanco» exporta un cuadrado blanco con la 
   const [, foto, x, y] = cuadro.ops[1];
   assert.deepEqual([x, y, foto.width, foto.height], [0, 263, 1200, 675]);
   assert.deepEqual(foto.ops[0].slice(2), [0, 0, 1200, 675, 0, 0, 1200, 675], 'la foto entera');
-  assert.deepEqual(m.estado.fotos[0], { dataUrl: 'data:image/jpeg;fake,1200x1200', original: m.original });
+  assert.deepEqual(m.estado.fotos[0], { dataUrl: 'data:image/jpeg;fake,1200x1200', original: m.original, zona: { x: 0, y: 263 / 1200, w: 1, h: 675 / 1200 } });
 });
 
 await testA('editor: el blanco se deshace con Restablecer, con otro toque o eligiendo un recorte; en una foto cuadrada no se ofrece', async () => {
@@ -5611,6 +5616,110 @@ await testA('editor: el blanco se deshace con Restablecer, con otro toque o elig
     assert.deepEqual([m.editor.completar, m.$('editor-recorte').hidden], [false, false]);
   }
   assert.equal((await montarEditor('900x900')).$('editor-blanco').disabled, true);
+});
+
+/** Arrastra la esquina de abajo a la derecha del recorte hasta (x, y) de la vista. */
+function arrastrarEsquina(m, x, y) {
+  const caja = m.$('editor-recorte');
+  const asa = { closest: () => ({ dataset: { asa: 'se' } }) };
+  caja.disparar('pointerdown', { target: asa, clientX: 0, clientY: 0, pointerId: 1, preventDefault() {} });
+  caja.disparar('pointermove', { clientX: x, clientY: y });
+  caja.disparar('pointerup', {});
+}
+
+await testA('editor: con 1:1, achicar desde la esquina da siempre un cuadrado exacto (la vista tiene los lados redondeados)', async () => {
+  const m = await montarEditor('675x1200', 768);   // vista de 225 × 399: los dos lados no escalan igual
+  assert.deepEqual([m.$('editor-lienzo').width, m.$('editor-lienzo').height], [225, 399]);
+  for (let lado = 60; lado <= 220; lado += 7) {
+    m.tocar('editor-llenar');
+    const r = m.editor.recorte;
+    arrastrarEsquina(m, r.x * 225 + lado, r.y * 399 + lado);
+    const [w, h] = m.$('editor-medidas').textContent.match(/\d+/g).map(Number);
+    assert.equal(w, h, `recorte de ${lado} px en la vista`);
+  }
+  const medidas = m.$('editor-medidas').textContent.match(/\d+/g)[0];
+  m.tocar('editor-aplicar');
+  assert.equal(m.estado.fotos[0].dataUrl, `data:image/jpeg;fake,${medidas}x${medidas}`);
+});
+
+await testA('editor: en una foto casi cuadrada (1200 × 1199), «Llenar el cuadro» y Aplicar la dejan cuadrada; sin tocar nada no cambia', async () => {
+  const quieto = await montarEditor('1200x1199');
+  assert.equal(quieto.huboCambios(), false);
+  quieto.tocar('editor-aplicar');
+  assert.deepEqual(quieto.estado.fotos[0], { dataUrl: quieto.original, id: 'p1' });
+  const m = await montarEditor('1200x1199');
+  m.tocar('editor-llenar');
+  m.tocar('editor-aplicar');
+  assert.equal(m.estado.fotos[0].dataUrl, 'data:image/jpeg;fake,1199x1199');
+});
+
+const pixel = (datos, x, y) => datos.data[(y * datos.width + x) * 4];
+const bajarBrillo = m => m.$('aj-brillo').disparar('input', { target: { value: '-20', nextElementSibling: {} } });
+const ultimoPuesto = lienzo => lienzo.ops.filter(o => o[0] === 'put').at(-1)[1];
+
+await testA('editor: el margen blanco sigue blanco al reabrir y bajar el brillo, también girada; recortando adentro de la foto deja de haber margen', async () => {
+  const m = await montarEditor();   // 1200 × 675
+  m.tocar('editor-blanco');
+  m.tocar('editor-aplicar');
+  const zona = m.estado.fotos[0].zona;
+  await m.abrirEditor(0);
+  bajarBrillo(m);
+  m.tocar('editor-aplicar');
+  let datos = ultimoPuesto(m.salidas.at(-1));
+  assert.deepEqual([pixel(datos, 600, 10), pixel(datos, 600, 262), pixel(datos, 600, 263), pixel(datos, 600, 937), pixel(datos, 600, 938)], [255, 255, 204, 204, 255]);
+  assert.deepEqual(m.estado.fotos[0].zona, zona);
+  assert.equal(m.estado.fotos[0].original, m.original);
+
+  await m.abrirEditor(0);
+  m.tocar('editor-der');
+  bajarBrillo(m);
+  m.tocar('editor-aplicar');
+  datos = ultimoPuesto(m.salidas.at(-1));
+  assert.deepEqual([pixel(datos, 10, 600), pixel(datos, 600, 600), pixel(datos, 600, 10), pixel(datos, 1190, 600)], [255, 204, 204, 255]);
+
+  await m.abrirEditor(0);
+  m.editor.recorte = { x: 0.3, y: 0.3, w: 0.4, h: 0.4 };
+  m.tocar('editor-aplicar');
+  assert.equal('zona' in m.estado.fotos[0], false);
+
+  await m.abrirEditor(0);
+  m.tocar('editor-original');
+  assert.deepEqual(m.estado.fotos[0], { dataUrl: m.original });
+});
+
+await testA('editor: una copia que ya traía margen lo recupera al volver a la original; girarZona ida y vuelta', async () => {
+  const m = await montarEditor('1200x1200');
+  const zona = { x: 0, y: 0.25, w: 1, h: 0.5 };
+  m.estado.fotos[0].zona = zona;
+  await m.abrirEditor(0);
+  bajarBrillo(m);
+  m.editor.recorte = { x: 0, y: 0, w: 1, h: 0.5 };
+  m.tocar('editor-aplicar');
+  assert.deepEqual(m.estado.fotos[0].zona, { x: 0, y: 0.5, w: 1, h: 0.5 });
+  await m.abrirEditor(0);
+  m.tocar('editor-original');
+  assert.deepEqual(m.estado.fotos[0], { dataUrl: m.original, zona });
+  assert.deepEqual(m.girarZona(m.girarZona(zona, 1), -1), zona);
+  assert.deepEqual(m.girarZona(zona, 1), { x: 0.25, y: 0, w: 0.5, h: 1 });
+  assert.equal(m.girarZona(undefined, 1), null);
+  assert.match(fuenteApp, /if \(f\.zona\) f\.zona = girarZona\(f\.zona, 1\);/, 'rotar desde la miniatura gira también el margen');
+});
+
+test('cola: la foto editada pasa con su original y su margen (se puede volver atrás), sin el id de MercadoLibre', () => {
+  const zona = { x: 0, y: 0.25, w: 1, h: 0.5 };
+  const foto = { dataUrl: 'data:image/jpeg;base64,B', original: 'data:image/jpeg;base64,A', zona, zonaOriginal: zona, id: 'F1' };
+  const pasa = { dataUrl: foto.dataUrl, original: foto.original, zona, zonaOriginal: zona };
+  const guardada = front.colaParaGuardar([{ numero: 1, estado: 'pendiente', fotos: [foto] }]);
+  assert.deepEqual(guardada[0].fotos, [pasa]);
+  assert.deepEqual(front.colaRestaurada(JSON.parse(JSON.stringify(guardada)))[0].fotos, [pasa]);
+  const rara = { dataUrl: foto.dataUrl, original: 'https://x', zona: { x: 0 }, zonaOriginal: 'x' };
+  assert.deepEqual(front.colaRestaurada([{ numero: 1, estado: 'pendiente', fotos: [rara] }])[0].fotos, [{ dataUrl: foto.dataUrl }]);
+  assert.match(fuenteApp, /const fotos = estado\.fotos\.map\(fotoDeCola\);/);
+});
+
+test('la foto principal no tiene gris alrededor: el cuadro usa el color de la tarjeta', () => {
+  const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
+  assert.match(css, /^\.foto-principal \{ margin[^}]*background: var\(--tarjeta\);/m);
 });
 
 test('la foto principal: «Usar de portada» va arriba y «Editar foto» abajo, así no se pisan en la columna angosta', () => {

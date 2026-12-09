@@ -218,6 +218,13 @@ test('resumenRegistro: lo editado gana sobre la propuesta de la IA', () => {
   assert.equal(recien.estado, 'borrador');
 });
 
+test('resumenRegistro: con una sola fila de talle o color, el historial muestra su precio si lo tiene', () => {
+  const precio = (talles, general = 15000) => resumenRegistro({ id: 'a', publicacion: { precio: general, talles } }).precio;
+  assert.equal(precio([{ color: 'Rojo', precio: 1500 }]), 1500);
+  assert.equal(precio([{ color: 'Rojo', precio: 1500 }], 0), 1500, 'aunque no haya precio general');
+  for (const talles of [[{ color: 'Rojo' }], [{ color: 'Rojo', precio: 1500 }, { color: 'Azul' }], [], undefined]) assert.equal(precio(talles), 15000);
+});
+
 test('actualizarIndice: arriba de todo, sin duplicados y con tope', () => {
   const idx = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
   assert.deepEqual(actualizarIndice(idx, { id: 'b', t: 1 }).map(r => r.id), ['b', 'a', 'c']);
@@ -5142,7 +5149,7 @@ await testA('Worker: se pierde la respuesta y se publica otra vez: no se crea na
   assert.ok(primera.items.every(i => !i.yaHabiaSalido));
   const marcas = kv.escrituras.filter(e => e.k.startsWith('publicado:'));
   assert.equal(marcas.length, 3);
-  assert.ok(marcas.every(e => e.ttl === 3600), 'vence a la hora');
+  assert.ok(marcas.every(e => e.ttl === 86400), 'dura un día, como el intento');
 
   // una sola publicación, sin talles
   const una = await publicarComoLaApp(cuerpo({ registro: 'reg-2' }));
@@ -5180,7 +5187,22 @@ await testA('Worker: si se cortó a la mitad, el reintento devuelve las que sali
   assert.deepEqual(r.items.map(i => !!i.yaHabiaSalido), [true, false]);
 }));
 
-await testA('Worker: dice `incierto` solo cuando no se sabe si MercadoLibre creó la publicación', () => publicadorFalso(async ({ publicarComoLaApp, cuerpo, control }) => {
+await testA('Worker: pasada la hora, la que ya salió se sigue reconociendo y «publicar igual» no la repite', () => publicadorFalso(async ({ publicarComoLaApp, cuerpo, creados, control, kv }) => {
+  const c = cuerpo({ registro: 'reg-1', talles: [{ color: 'Rojo' }, { color: 'Azul' }] });
+  control.alCrear = it => (it.attributes.some(a => a.value_name === 'Azul') ? 'corte' : null);
+  await publicarComoLaApp(c);   // sale Rojo, Azul queda en duda y la respuesta no llega a la app
+  control.alCrear = null;
+  // pasa una hora larga: vence en el KV todo lo que se escribió para durar eso o menos
+  for (const { k, ttl } of kv.escrituras) if (ttl <= 3700) await kv.delete(k);
+  const r = await publicarComoLaApp(c);
+  assert.equal(r.status, 200, 'no quedan todas en duda');
+  assert.deepEqual(r.items.map(i => [i.color, i.yaHabiaSalido]), [['Rojo', true]]);
+  assert.deepEqual(r.fallaron.map(f => [f.color, f.enDuda]), [['Azul', true]]);
+  await publicarComoLaApp({ ...c, publicarIgual: true });
+  assert.equal(creados.length, 2, 'una de cada una');
+}));
+
+await testA('Worker: dice `incierto` solo cuando no se sabe si MercadoLibre creó la publicación',() => publicadorFalso(async ({ publicarComoLaApp, cuerpo, control }) => {
   const casos = [
     ['rechazo 400', { status: 400, cuerpo: { message: 'ML dijo que no' } }, undefined],
     ['error 500 de ML', { status: 500, cuerpo: { message: 'internal error' } }, true],
@@ -5363,14 +5385,14 @@ await testA('app.js: api() marca `incierto` cuando no hay respuesta o el 5xx no 
 /* ---------- confirmar y pantalla de listo: el código REAL de app.js con un DOM de mentira ---------- */
 
 /** `mostrarListo`, `publicarAhora` y el clic de «confirmar», con `api` contestando lo que diga `respuesta(cuerpo)`. */
-function montarPublicar({ respuesta, talles = [], precio = 15000 }) {
+function montarPublicar({ respuesta, talles = [], precio = 15000, publicacion = { titulo: 'Remera' }, fotos = [] }) {
   const els = {};
   const $ = id => (els[id] ||= { hidden: false, textContent: '', value: '', href: '', src: '', clics: [], close() {}, addEventListener(_, fn) { this.clics.push(fn); } });
   const log = { pedidos: [], guardado: [], avisos: [], pantallas: [] };
   const estado = { registroId: 'reg-1', fotos: [{ dataUrl: 'data:x' }], estadoReg: 'revisada' };
   const deps = { ...front, $, estado, navigator: {}, pesos: x => `$${x}`, precioActual: () => precio, variantesActuales: () => talles,
-    dibujarTalles: () => {}, local: () => {}, esperar: () => {}, pantalla: p => log.pantallas.push(p), leerPublicacion: () => ({ titulo: 'Remera' }), fotosParaEnviar: () => [],
-    api: async (ruta, cuerpo) => { log.pedidos.push({ ruta, ...cuerpo }); return respuesta(cuerpo); },
+    dibujarTalles: () => {}, local: () => {}, esperar: () => {}, pantalla: p => log.pantallas.push(p), leerPublicacion: () => publicacion, fotosParaEnviar: () => fotos,
+    api: async (ruta, cuerpo) => { log.pedidos.push({ ruta, ...cuerpo }); return respuesta(cuerpo, ruta); },
     guardar: async x => log.guardado.push(x),
     avisos: (el, tipo, titulo, lista, accion) => { el.hidden = false; log.avisos.push({ titulo, accion }); } };
   const fuente = [/^function mostrarListo\([\s\S]*?^\}/m, /^async function publicarAhora\([\s\S]*?^\}/m, /^\$\('confirmar-si'\)\.addEventListener\([\s\S]*?^\}\);/m]
@@ -5427,6 +5449,80 @@ await testA('confirmar: en duda ofrece «publicar igual» y solo ese botón mand
   const no = montarPublicar({ respuesta: () => { throw new Error('ML dijo que no'); } });
   await no.confirmar();
   assert.deepEqual(no.log.avisos, [{ titulo: 'No se publicó: ML dijo que no', accion: undefined }]);
+});
+
+await testA('confirmar: con varias variantes en duda el botón dice que manda todas; sacando la que ya está, sale solo la otra', () => publicadorFalso(async ({ llamar, publicarComoLaApp, cuerpo, creados, control }) => {
+  const talles = [{ color: 'Rojo' }, { color: 'Azul' }];
+  const color = it => it.attributes.find(a => a.id === 'COLOR')?.value_name;
+  const respuesta = async (pedido, ruta) => {
+    const r = await llamar(ruta, pedido);
+    if (r.status >= 400) throw Object.assign(new Error(r.error), { incierto: r.incierto, enDuda: r.enDuda });
+    return r;
+  };
+  const armar = async filas => {
+    const c = cuerpo({ registro: 'reg-1', talles: filas });
+    await llamar('/api/revisar', c);
+    return montarPublicar({ talles: filas, publicacion: c.publicacion, fotos: c.fotos, respuesta });
+  };
+  // ninguna se confirma, pero Rojo sí quedó creada
+  control.alCrear = it => { control.creaIgual = color(it) === 'Rojo'; return 'corte'; };
+  await publicarComoLaApp(cuerpo({ registro: 'reg-1', talles }));
+  control.alCrear = null;
+  const dos = await armar(talles);
+  await dos.confirmar();
+  assert.equal(dos.log.avisos[0].accion.texto, 'No está ninguna: publicar todas igual');
+  assert.match(dos.log.avisos[0].titulo, /Solo si no está ninguna, publicalas igual\. Si alguna ya está, sacala de la lista/);
+  const una = await armar([{ color: 'Azul' }]);
+  await una.confirmar();
+  assert.equal(una.log.avisos[0].accion.texto, 'No está: publicar igual');
+  await una.log.avisos[0].accion.alHacer();
+  assert.deepEqual(creados.map(color), ['Rojo', 'Azul'], 'Rojo no se repite');
+}));
+
+/** El clic de «Publicar» (código real de app.js): la revisión contesta `revision` y `guardar` queda en manos de la prueba. */
+function montarRevisar({ revision = { ok: true, fotos: ['p1'] } } = {}) {
+  const els = {};
+  const $ = id => (els[id] ||= { hidden: false, textContent: '', value: '', selectedOptions: [], clics: [], abierto: 0, showModal() { this.abierto++; }, close() {}, replaceChildren() {}, addEventListener(_, fn) { this.clics.push(fn); } });
+  const log = { guardados: [], avisos: [], esperas: [] };
+  const estado = { registroId: 'reg-1', fotos: [{ dataUrl: 'data:x' }], estadoReg: 'borrador' };
+  let terminar;
+  const deps = { ...front, $, estado, pesos: x => `$${x}`, document: { querySelectorAll: () => [] }, agregarDesdeCampo() {}, pendientes: () => ({ pendientes: [] }), esperar: t => log.esperas.push(t),
+    api: async () => revision, leerPublicacion: () => ({ titulo: 'Remera', talles: [], envio: 'retiro', precio: 10, cantidad: 1 }), fotosParaEnviar: () => [],
+    guardar: x => { log.guardados.push(structuredClone(x)); return new Promise(r => (terminar = r)); },
+    avisos: (el, tipo, titulo) => log.avisos.push(titulo) };
+  const fuente = [/^function guardarIdsDeFotos\([\s\S]*?^\}/m, /^\$\('publicar'\)\.addEventListener\([\s\S]*?^\}\);/m].map(r => r.exec(fuenteApp)[0]).join('\n');
+  new Function(...Object.keys(deps), fuente)(...Object.values(deps));
+  return { $, log, tocar: () => $('publicar').clics[0](), terminar: v => terminar(v) };
+}
+
+await testA('publicar: la confirmación se abre recién cuando quedaron guardados los ids de las fotos', async () => {
+  const m = montarRevisar();
+  const tocando = m.tocar();
+  await tick();
+  assert.deepEqual(m.log.guardados, [{ fotos: [{ dataUrl: 'data:x', id: 'p1' }] }]);
+  assert.equal(m.$('confirmar').abierto, 0, 'todavía se está guardando');
+  assert.notEqual(m.log.esperas.at(-1), '', 'y la pantalla sigue tapada: no se puede tocar de nuevo');
+  m.terminar(true);
+  await tocando;
+  assert.equal(m.$('confirmar').abierto, 1);
+  assert.equal(m.log.esperas.at(-1), '');
+});
+
+await testA('publicar: si el guardado falla no pide confirmar; con errores de la revisión se muestran esos igual', async () => {
+  const m = montarRevisar();
+  const tocando = m.tocar();
+  await tick();
+  m.terminar(false);
+  await tocando;
+  assert.equal(m.$('confirmar').abierto, 0);
+  assert.match(m.log.avisos[0], /^No pude guardar/);
+  assert.equal(m.log.esperas.at(-1), '');
+  const mal = montarRevisar({ revision: { ok: false, fotos: ['p1'], errores: ['Falta la marca'] } });
+  const otra = mal.tocar();
+  await tick();
+  mal.terminar(false);
+  await otra;
+  assert.deepEqual(mal.log.avisos, ['Antes de publicar, corregí esto:']);
 });
 
 console.log(`\n${n} tests en verde`);

@@ -440,12 +440,13 @@ export function aplicarGtin(atributos, codigoLeido) {
 export function resumenRegistro(reg) {
   const p = reg.publicacion || {};
   const a = reg.analisis?.propuesta || {};
+  const una = p.talles?.length === 1 ? p.talles[0] : null;   // una sola fila de talle o color sale a su precio, si lo tiene
   return {
     id: reg.id,
     creado: reg.creado,
     actualizado: reg.actualizado,
     titulo: p.titulo || a.titulo || reg.analisis?.identificacion?.producto || 'Sin título',
-    precio: Number(p.precio || a.precio) || 0,
+    precio: Number(una?.precio || p.precio || a.precio) || 0,
     estado: reg.estado || 'borrador',
     thumb: reg.thumb || '',
     permalink: reg.ml?.permalink || '',
@@ -695,7 +696,8 @@ export async function gastarValidacion(kv, item) {
 
 /**
  * Para no publicar dos veces lo mismo. Un intento es el registro de la app + el contenido sellado. Antes de crear se
- * anota el intento (`intento:`, un día) y, si MercadoLibre contesta con id, lo que salió (`publicado:`, una hora).
+ * anota el intento (`intento:`, un día) y, si MercadoLibre contesta con id, lo que salió (`publicado:`, también un día:
+ * si venciera antes, la que ya salió quedaría «en duda» y «publicar igual» la repetiría).
  * Un reintento con `publicado:` devuelve aquella publicación; con `intento:` solo, no se sabe si salió y no se crea.
  * Son dos claves porque el KV admite una escritura por segundo en cada una. Una copia («Otra igual» o «Republicar»)
  * es otro registro, así que publicar a propósito algo idéntico sigue andando.
@@ -712,7 +714,7 @@ export async function borrarIntento(kv, intento) {
   await kv.delete(`intento:${await huellaItem(intento)}`);
 }
 
-export async function anotarPublicado(kv, intento, publicado, ttl = 3600) {
+export async function anotarPublicado(kv, intento, publicado, ttl = 86400) {
   await kv.put(`publicado:${await huellaItem(intento)}`, JSON.stringify(publicado), { expirationTtl: ttl });
 }
 

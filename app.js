@@ -1474,8 +1474,12 @@ function textoListo({ id, aviso, items = [], fallaron = [], repetidas = 0 }) {
  * «No se publicó» solo si se sabe: sin respuesta, o con MercadoLibre cortado a mitad de camino, puede haber salido.
  * `enDuda`: el Worker no la volvió a crear porque el intento anterior quedó sin confirmar.
  */
-function textoFalloPublicar(e) {
-  if (e.enDuda) return 'No la volví a crear: el intento anterior quedó sin confirmar y puede que haya salido. Mirá en MercadoLibre. Solo si no está, publicala igual.';
+function textoFalloPublicar(e, varias = false) {
+  if (e.enDuda) {
+    return varias
+      ? 'No las volví a crear: el intento anterior quedó sin confirmar y puede que hayan salido todas o algunas. Mirá en MercadoLibre. Solo si no está ninguna, publicalas igual. Si alguna ya está, sacala de la lista y tocá Publicar.'
+      : 'No la volví a crear: el intento anterior quedó sin confirmar y puede que haya salido. Mirá en MercadoLibre. Solo si no está, publicala igual.';
+  }
   return e.incierto
     ? 'No sé si se publicó: no llegó la confirmación. Esperá un minuto y mirá en MercadoLibre. Si no la ves, tocá Publicar de nuevo sin cambiar nada: durante un día no se crea otra sin avisarte.'
     : `No se publicó: ${e.message}`;
@@ -2695,11 +2699,13 @@ $('publicar').addEventListener('click', async () => {
   }
   esperar('MercadoLibre está revisando la publicación…');
   let r;
+  let guardado;
   try {
     r = await api('/api/revisar', { publicacion: leerPublicacion(), fotos: fotosParaEnviar() });
     const fotosNuevas = guardarIdsDeFotos(r.fotos);
     estado.estadoReg = r.ok ? 'revisada' : 'borrador';
-    guardar(fotosNuevas ? { fotos: estado.fotos } : {});
+    // Se espera: sin los ids guardados, tras recargar las fotos se suben de nuevo y el Worker no reconoce el intento.
+    guardado = await guardar(fotosNuevas ? { fotos: estado.fotos } : {});
   } catch (e) {
     avisos($('resultado-revision'), 'error', e.message);
     return;
@@ -2710,6 +2716,10 @@ $('publicar').addEventListener('click', async () => {
   if (!r.ok) {
     avisos($('resultado-revision'), 'error', 'Antes de publicar, corregí esto:', [...(r.errores || []), ...notas]);
     if (r.errores?.some(t => /atributo|attribute|falta/i.test(t))) for (const g of document.querySelectorAll('.grupo')) g.open = true;
+    return;
+  }
+  if (!guardado) {
+    avisos($('resultado-revision'), 'error', 'No pude guardar el borrador, así que todavía no te pido confirmar. Revisá la conexión y tocá Publicar de nuevo.');
     return;
   }
   $('resultado-revision').hidden = true;
@@ -2810,8 +2820,10 @@ async function publicarAhora({ igual = false } = {}) {
     await guardar({ ml: { id: r.id, permalink: r.permalink, ...(items.length > 1 ? { items } : {}) } });
     mostrarListo(r, r.avisoDescripcion, items, r.fallaron || []);
   } catch (e) {
-    avisos($('resultado-revision'), 'error', textoFalloPublicar(e), [],
-      e.enDuda ? { texto: 'No está: publicar igual', alHacer: () => publicarAhora({ igual: true }) } : undefined);
+    // Con varias variantes el botón manda todas: tiene que decirlo, o se repiten las que sí salieron.
+    const varias = variantesActuales().length > 1;
+    avisos($('resultado-revision'), 'error', textoFalloPublicar(e, varias), [],
+      e.enDuda ? { texto: varias ? 'No está ninguna: publicar todas igual' : 'No está: publicar igual', alHacer: () => publicarAhora({ igual: true }) } : undefined);
   } finally {
     esperar('');
   }

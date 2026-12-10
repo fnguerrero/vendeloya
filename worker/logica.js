@@ -699,8 +699,9 @@ export async function gastarValidacion(kv, item) {
  * anota el intento (`intento:`, un día) y, si MercadoLibre contesta con id, lo que salió (`publicado:`, también un día:
  * si venciera antes, la que ya salió quedaría «en duda» y «publicar igual» la repetiría).
  * Un reintento con `publicado:` devuelve aquella publicación; con `intento:` solo, no se sabe si salió y no se crea.
- * Son dos claves porque el KV admite una escritura por segundo en cada una. Una copia («Otra igual» o «Republicar»)
- * es otro registro, así que publicar a propósito algo idéntico sigue andando.
+ * Son dos claves porque el KV admite una escritura por segundo en cada una. Se anota además un `intento:` del registro y
+ * la variante, sin el contenido (worker.js, delBorrador): con algo cambiado tampoco se crea otra sin pedirlo.
+ * Una copia («Otra igual» o «Republicar») es otro registro, así que publicar a propósito algo idéntico sigue andando.
  */
 export async function anotarIntento(kv, intento, ttl = 86400) {
   await kv.put(`intento:${await huellaItem(intento)}`, '1', { expirationTtl: ttl });

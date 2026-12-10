@@ -771,38 +771,50 @@ async function prepararPublicacion(env, cuerpo, ctx = {}) {
 
 const EN_DUDA = 'No la creé otra vez porque el intento anterior quedó sin confirmar. Mirá en MercadoLibre.';
 
-/** Saca la marca de un intento que MercadoLibre rechazó, para que reintentar no quede trabado. */
-async function soltarIntento(env, intento) {
-  for (let vez = 1; vez <= 2; vez++) {
-    try { return await borrarIntento(env.KV, intento); }
-    catch (e) {
-      console.log('publicar: no se pudo borrar el intento:', e.message);
-      if (vez === 1) await new Promise(r => setTimeout(r, 1100));   // el KV admite una escritura por segundo por clave
+/** Saca las marcas de un intento que MercadoLibre rechazó, para que reintentar no quede trabado. */
+async function soltarIntento(env, marcas) {
+  await Promise.all(marcas.map(async marca => {
+    for (let vez = 1; vez <= 2; vez++) {
+      try { return await borrarIntento(env.KV, marca); }
+      catch (e) {
+        console.log('publicar: no se pudo borrar el intento:', e.message);
+        if (vez === 1) await new Promise(r => setTimeout(r, 1100));   // el KV admite una escritura por segundo por clave
+      }
     }
-  }
+  }));
 }
+
+/** El mismo borrador y la misma variante, tenga lo que tenga cargado (talle y color sin mayúsculas, como limpiarVariantes). */
+const delBorrador = (registro, v) => ({ registro, talle: String(v?.talle ?? '').toLowerCase(), color: String(v?.color ?? '').toLowerCase() });
 
 /**
  * Antes de crear: con `registro` (el de la app), si ese mismo contenido ya salió en un intento anterior devuelve aquella
- * publicación (`previo`); si quedó sin confirmar o todavía está saliendo tira `enDuda`, salvo que la app mande `igual`
- * (Nico miró y pidió publicarla igual). Si no, deja anotado el intento ANTES de crear: es lo único que queda cuando
- * MercadoLibre la crea y no llega a contestar.
+ * publicación (`previo`); si quedó sin confirmar o todavía está saliendo tira `enDuda`, y lo mismo si ese borrador (y esa
+ * variante) ya intentó salir con otros datos: corregir un precio después de un corte no puede crear una segunda. Las dos
+ * se saltean solo con `igual` (Nico miró y pidió publicarla igual). Si no, deja anotado el intento ANTES de crear: es lo
+ * único que queda cuando MercadoLibre la crea y no llega a contestar.
  */
-async function reservarIntento(env, { sello }, { registro, igual }) {
-  if (!registro) return { intento: null };
+async function reservarIntento(env, { sello }, { registro, igual }, variante) {
+  if (!registro) return {};
   const intento = { registro, sello };
   const previo = await yaPublicado(env.KV, intento);
   if (previo) return { previo: { ...previo, avisoDescripcion: null, yaHabiaSalido: true } };
-  if (!igual && await hayIntento(env.KV, intento)) throw Object.assign(new Error(EN_DUDA), { status: 423, incierto: true, enDuda: true });
-  await anotarIntento(env.KV, intento).catch(e => {
-    console.log('publicar: no se pudo anotar el intento:', e.message);
+  const marcas = [intento, delBorrador(registro, variante)];
+  if (!igual && (await Promise.all(marcas.map(m => hayIntento(env.KV, m)))).includes(true)) {
+    throw Object.assign(new Error(EN_DUDA), { status: 423, incierto: true, enDuda: true });
+  }
+  const fallo = (await Promise.allSettled(marcas.map(m => anotarIntento(env.KV, m)))).find(r => r.status === 'rejected');
+  if (fallo) {
+    console.log('publicar: no se pudo anotar el intento:', fallo.reason?.message);
+    // Sin `igual` ninguna de las dos existía: se saca la que haya entrado, para que no quede en duda algo que no se mandó.
+    if (!igual) await soltarIntento(env, marcas);
     throw Object.assign(new Error('No pude anotar el intento, así que no la mandé. Probá de nuevo en un rato.'), { status: 503 });
-  });
-  return { intento };
+  }
+  return { marcas };
 }
 
 /** Publica de verdad un ítem ya preparado, comprobado y reservado. */
-async function crearPublicacion(env, { cuerpoItem, sello, descripcion }, { intento, previo }) {
+async function crearPublicacion(env, { cuerpoItem, sello, descripcion }, { marcas, previo }) {
   if (previo) return previo;
 
   let item;
@@ -812,12 +824,12 @@ async function crearPublicacion(env, { cuerpoItem, sello, descripcion }, { inten
   } catch (e) {
     // Un 4xx es un «no». El 408, un 5xx o un corte no dicen si la creó: la marca queda.
     if (!(e.status >= 400 && e.status < 500) || e.status === 408) e.incierto = true;
-    else if (intento) await soltarIntento(env, intento);
+    else if (marcas) await soltarIntento(env, marcas);
     throw e;
   }
   // Ya existe: de acá en adelante nada puede terminar en error, o la app diría que no se publicó.
   const anotado = await Promise.allSettled([
-    intento && anotarPublicado(env.KV, intento, { id: item.id, permalink: item.permalink, estado: item.status }),
+    marcas && anotarPublicado(env.KV, marcas[0], { id: item.id, permalink: item.permalink, estado: item.status }),
     gastarValidacion(env.KV, sello)
   ]);
   for (const r of anotado) if (r.status === 'rejected') console.log('publicar: salió', item.id, 'pero no se pudo anotar:', r.reason?.message);
@@ -871,7 +883,7 @@ async function publicar(env, cuerpo) {
   // Se reservan todas antes de crear la primera: un reintento que llega mientras esto corre no crea ninguna.
   const reservados = [];
   for (const { quien, prep } of preparados) {
-    try { reservados.push({ quien, prep, reserva: await reservarIntento(env, prep, como) }); }
+    try { reservados.push({ quien, prep, reserva: await reservarIntento(env, prep, como, quien) }); }
     catch (e) { fallo(quien, e); }
   }
   for (const { quien, prep, reserva } of reservados) {

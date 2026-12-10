@@ -5161,14 +5161,52 @@ await testA('Worker: se pierde la respuesta y se publica otra vez: no se crea na
   assert.equal(otraVez.yaHabiaSalido, true);
 }));
 
-await testA('Worker: publicar a propósito algo idéntico sigue andando (otro registro, o contenido cambiado)', () => publicadorFalso(async ({ publicarComoLaApp, cuerpo, creados }) => {
+await testA('Worker: publicar a propósito algo idéntico sigue andando (otro registro, o «publicar igual»)', () => publicadorFalso(async ({ publicarComoLaApp, cuerpo, creados }) => {
   await publicarComoLaApp(cuerpo({ registro: 'reg-1' }));
   const copia = await publicarComoLaApp(cuerpo({ registro: 'reg-copia' }));   // «Otra igual» es otro registro
   assert.equal(creados.length, 2);
   assert.equal(copia.yaHabiaSalido, undefined);
-  const cambiada = await publicarComoLaApp(cuerpo({ registro: 'reg-1', precio: 16000 }));
+  const cambiada = await publicarComoLaApp({ ...cuerpo({ registro: 'reg-1', precio: 16000 }), publicarIgual: true });
   assert.equal(creados.length, 3);
   assert.equal(cambiada.yaHabiaSalido, undefined);
+}));
+
+await testA('Worker: corregir un dato después de un corte no crea una segunda sin pedirlo', () => publicadorFalso(async ({ publicarComoLaApp, cuerpo, creados, control }) => {
+  // salió y la app nunca se enteró: ni el precio ni la descripción cambiados alcanzan para repetirla
+  await publicarComoLaApp(cuerpo({ registro: 'reg-1' }));
+  for (const cambio of [{ precio: 16000 }, { descripcion: 'Nueva, sin uso' }]) {
+    const r = await publicarComoLaApp(cuerpo({ registro: 'reg-1', ...cambio }));
+    assert.deepEqual([r.status, r.enDuda], [423, true], JSON.stringify(cambio));
+  }
+  assert.equal(creados.length, 1);
+  // quedó en duda (la creó y no confirmó): lo mismo
+  control.creaIgual = true;
+  control.alCrear = () => 'corte';
+  await publicarComoLaApp(cuerpo({ registro: 'reg-2' }));
+  control.alCrear = null;
+  assert.equal((await publicarComoLaApp(cuerpo({ registro: 'reg-2', precio: 16000 }))).enDuda, true);
+  assert.equal(creados.length, 2);
+  // con variantes: ninguna de las que ya intentaron salir (ni cambiando la mayúscula); una nueva sí
+  control.creaIgual = false;
+  control.alCrear = it => (it.attributes.some(a => a.value_name === 'Azul') ? 'corte' : null);
+  await publicarComoLaApp(cuerpo({ registro: 'reg-3', talles: [{ color: 'Rojo' }, { color: 'Azul' }] }));
+  control.alCrear = null;
+  assert.equal(creados.length, 3);
+  const r = await publicarComoLaApp(cuerpo({ registro: 'reg-3', precio: 16000, talles: [{ color: 'rojo' }, { color: 'azul' }, { color: 'Negro' }] }));
+  assert.deepEqual(r.items.map(i => i.color), ['Negro']);
+  assert.deepEqual(r.fallaron.map(f => [f.color, f.enDuda]), [['rojo', true], ['azul', true]]);
+  assert.equal(creados.length, 4);
+}));
+
+await testA('Worker: después de un rechazo (4xx) se corrige y se publica sin pedir «publicar igual»', () => publicadorFalso(async ({ publicarComoLaApp, cuerpo, creados, control }) => {
+  for (const talles of [undefined, [{ color: 'Rojo' }, { color: 'Azul' }]]) {
+    const registro = talles ? 'reg-v' : 'reg-u';
+    control.alCrear = () => ({ status: 400, cuerpo: { message: 'precio muy bajo' } });
+    await publicarComoLaApp(cuerpo({ registro, talles }));
+    control.alCrear = null;
+    assert.equal((await publicarComoLaApp(cuerpo({ registro, talles, precio: 16000 }))).status, 200, registro);
+  }
+  assert.equal(creados.length, 3);
 }));
 
 await testA('Worker: si se cortó a la mitad, el reintento devuelve las que salieron y la que quedó en duda no se crea sin pedirlo', () => publicadorFalso(async ({ publicarComoLaApp, cuerpo, creados, control }) => {
@@ -5313,7 +5351,7 @@ await testA('Worker: un rechazo de MercadoLibre (4xx) no traba el reintento, aun
   const c = cuerpo({ registro: 'reg-1' });
   const no = await publicarComoLaApp(c);
   assert.deepEqual([no.status, no.incierto], [429, undefined]);
-  assert.equal(fallos, 2, 'reintentó el borrado');
+  assert.equal(fallos, 3, 'reintentó el borrado que falló (el de la otra marca salió a la primera)');
   control.alCrear = null;
   assert.equal((await publicarComoLaApp(c)).status, 200);
   assert.equal(creados.length, 1);
@@ -5326,6 +5364,17 @@ await testA('Worker: si no puede anotar el intento no manda nada, y lo dice como
   assert.deepEqual([r.status, r.incierto], [503, undefined]);
   assert.match(r.error, /no la mandé/);
   assert.equal(creados.length, 0);
+}));
+
+await testA('Worker: si entra una sola de las dos marcas, se saca y el reintento no queda en duda', () => publicadorFalso(async ({ publicarComoLaApp, cuerpo, creados, kv }) => {
+  const put = kv.put.bind(kv);
+  let marcas = 0;
+  kv.put = async (k, ...resto) => { if (k.startsWith('intento:') && marcas++ === 1) throw new Error('KV PUT failed: 429'); return put(k, ...resto); };
+  const c = cuerpo({ registro: 'reg-1' });
+  assert.equal((await publicarComoLaApp(c)).status, 503);
+  assert.equal([...kv.datos.keys()].filter(k => k.startsWith('intento:')).length, 0);
+  assert.equal((await publicarComoLaApp(c)).status, 200);
+  assert.equal(creados.length, 1);
 }));
 
 await testA('Worker: publicar sigue aunque el celular corte (waitUntil), y las demás rutas no', () => publicadorFalso(async ({ llamar, cuerpo }) => {

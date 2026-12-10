@@ -5811,4 +5811,23 @@ await testA('preguntas: contestar una no borra lo escrito en las otras', async (
   assert.equal(m.fila(0).ta, otra.ta, 'es la misma caja, no una redibujada');
 });
 
+await testA('preguntas: el borrador de Claude que llega tarde no pisa la respuesta que se escribió mientras tanto', async () => {
+  let llega;
+  const m = montarPreguntas({ api: () => new Promise(r => (llega = r)) });
+  const { ta, sugerir } = m.fila(0);
+  let pedido = sugerir.onclick();
+  ta.value = 'No, ya la vendí';
+  llega({ texto: 'Sí, sigue disponible' });
+  await pedido;
+  assert.equal(ta.value, 'No, ya la vendí');
+  assert.match(m.toasts.at(-1), /^Dejé lo que escribiste/);
+  assert.deepEqual([sugerir.disabled, sugerir.textContent], [false, '✨ Sugerir respuesta']);
+  // sin tocar la caja (tenga lo que tenga al pedirla), la sugerencia entra como siempre
+  pedido = sugerir.onclick();
+  llega({ texto: 'Sí, sigue disponible' });
+  await pedido;
+  assert.equal(ta.value, 'Sí, sigue disponible');
+  assert.equal(m.toasts.length, 1);
+});
+
 console.log(`\n${n} tests en verde`);

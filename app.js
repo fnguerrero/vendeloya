@@ -2388,10 +2388,14 @@ function dibujarPreguntas() {
     sugerir.onclick = async () => {
       sugerir.disabled = true;
       sugerir.textContent = 'Pensando…';
+      const antes = ta.value;
       try {
         const r = await api(`/api/preguntas/${q.id}/borrador`, { registroId: q.registroId, pregunta: q.texto });
-        ta.value = r.texto;
-        ta.focus();
+        // Mientras Claude pensaba se pudo escribir la respuesta: eso no se cambia, o se mandaría un texto por otro.
+        if (ta.value === antes) {
+          ta.value = r.texto;
+          ta.focus();
+        } else toast('Dejé lo que escribiste. Si querés la sugerencia, tocá de nuevo «Sugerir respuesta».');
       } catch (e) { toast(e.message); }
       sugerir.disabled = false;
       sugerir.textContent = '✨ Sugerir respuesta';

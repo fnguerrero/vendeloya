@@ -1083,6 +1083,7 @@ async function revisarPreguntasNuevas(env) {
   const vapid = await avisos.vapidGuardado(env);
   if (!vapid || !(await tokenParaElCron(env))) return;
   const { preguntas: lista } = await preguntasSinResponder(env);
+  await avisos.anotarRevision(env, '');
   const nuevas = await avisos.sinAvisar(env, lista);
   if (!nuevas.length) return;
   const items = await datosDeItems(env, [...new Set(nuevas.map(q => q.item_id).filter(Boolean))]);
@@ -1183,7 +1184,11 @@ async function enviarMensaje(env, ventaId, cuerpo) {
 export default {
   async scheduled(evento, env) {
     try { await revisarPreguntasNuevas(env); }
-    catch (e) { console.log('avisos', e.status || 500, e.message); }
+    catch (e) {
+      console.log('avisos', e.status || 500, e.message);
+      // Que Ajustes no los dé por andando: se guarda el motivo hasta que una revisión vuelva a salir bien.
+      await avisos.anotarRevision(env, String(e.message).slice(0, 300)).catch(x => console.log('avisos: no se pudo anotar la falla:', x.message));
+    }
   },
 
   async fetch(request, env, ctx) {

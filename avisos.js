@@ -10,6 +10,7 @@
     bloqueado: 'Los avisos están bloqueados para esta app. Habilitá las notificaciones en los permisos del sitio (el ícono junto a la dirección, o los Ajustes del teléfono) y volvé a abrir esta pantalla.',
     sinClave: 'Primero cargá la clave de la app, acá abajo.',
     activos: 'Los avisos están activados en este dispositivo. Las preguntas nuevas se revisan cada 10 minutos.',
+    fallando: 'Los avisos están activados en este dispositivo, pero la última revisión de preguntas falló, así que puede que no te lleguen. Motivo: ',
     inactivos: 'Recibí una notificación en este dispositivo cuando entra una pregunta sin responder.',
     sinPermiso: 'No diste el permiso, así que no se activó nada.',
     demo: 'Modo demo: no se pide permiso ni se anota este dispositivo.'
@@ -27,6 +28,7 @@
     const { $, api, demo, hayClave, navegador, ventana } = d;
     let ocupado = false;
     let demoActivos = false;
+    let fallo = '';   // por qué falló la última revisión de preguntas: lo cuenta el Worker junto con la clave
     let fila = Promise.resolve();   // de a una: una sincronización en vuelo no puede volver a anotar lo que se está desactivando
 
     const enFila = fn => { const r = fila.then(fn); fila = r.catch(() => {}); return r; };
@@ -66,7 +68,7 @@
       let sub = null;
       try { sub = await suscripcionActual(); } catch { /* se ofrece activar: ahí sale el motivo */ }
       const activos = !!sub && permiso() === 'granted';
-      return ver(activos ? TEXTOS.activos : TEXTOS.inactivos, { activar: !activos, activos });
+      return ver(activos ? (fallo ? TEXTOS.fallando + fallo : TEXTOS.activos) : TEXTOS.inactivos, { activar: !activos, activos });
     }
 
     /** Corre una acción de un botón: sin doble toque, con el motivo a la vista si falla. */
@@ -88,7 +90,8 @@
         const respuesta = await ventana.Notification.requestPermission();
         if (respuesta !== 'granted') { mensaje(respuesta === 'denied' ? '' : TEXTOS.sinPermiso); return; }
         await enFila(async () => {
-          const { clave } = await api('/api/avisos/clave');
+          const { clave, fallo: motivo } = await api('/api/avisos/clave');
+          fallo = motivo || '';
           const registro = await registroListo();
           let sub = await registro.pushManager.getSubscription();
           if (sub && !mismaClave(sub, clave)) { await sub.unsubscribe(); sub = null; }
@@ -136,7 +139,8 @@
       return enFila(async () => {
         const sub = await suscripcionActual();
         if (!sub) return;
-        const { clave } = await api('/api/avisos/clave');
+        const { clave, fallo: motivo } = await api('/api/avisos/clave');
+        fallo = motivo || '';
         if (!mismaClave(sub, clave)) { await sub.unsubscribe(); return; }
         await api('/api/avisos/suscribir', sub.toJSON());
       }).catch(() => {});   // sin señal o con la clave mal: se intenta la próxima

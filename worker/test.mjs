@@ -4145,12 +4145,32 @@ await testA('cron: fallas de MercadoLibre o del historial no rompen ni marcan; e
   await conAvisos({ preguntas: [preguntaML(1)], ml: ruta => (ruta.startsWith('/my/') ? { status: 500, cuerpo: { message: 'boom' } } : null) }, async ({ mundo, kv, anotar, vuelta }) => {
     await anotar(s);
     let r = await vuelta();
-    assert.deepEqual([r.enviados.length, r.escrituras], [0, []]);
+    assert.deepEqual([r.enviados.length, r.escrituras], [0, ['push:fallo']]);
     assert.ok(mundo.registrado.some(l => l.startsWith('avisos 500')));
     mundo.ml = ruta => (ruta.startsWith('/items') ? { status: 500, cuerpo: {} } : null);
     r = await vuelta();
     assert.equal(JSON.parse(descifrar(r.enviados[0].init.body, s)).titulo, 'Tu publicación');
     assert.deepEqual(JSON.parse(kv.datos.get('push:avisadas')), ['9001']);
+  });
+});
+
+await testA('cron: si la revisión falla, Ajustes recibe el motivo hasta que vuelva a andar, sin escribir de más', async () => {
+  const s = suscriptor();
+  await conAvisos({}, async ({ mundo, llamar, anotar, vuelta }) => {
+    await anotar(s);
+    mundo.ml = ruta => (ruta.includes('questions') ? { status: 403, cuerpo: { message: 'forbidden' } } : null);
+    let r = await vuelta();
+    assert.deepEqual(r.escrituras, ['push:fallo']);
+    const motivo = (await llamar('/api/avisos/clave')).fallo;
+    assert.match(motivo, /preguntas/i);
+    r = await vuelta();
+    assert.deepEqual(r.escrituras, [], 'el mismo motivo no se vuelve a escribir');
+    mundo.ml = () => null;
+    r = await vuelta();
+    assert.deepEqual(r.borradas, ['push:fallo']);
+    assert.ok(!('fallo' in await llamar('/api/avisos/clave')));
+    r = await vuelta();
+    assert.deepEqual([r.escrituras, r.borradas], [[], []]);
   });
 });
 
@@ -4305,14 +4325,15 @@ function montarAvisos({ permiso = 'default', responde = 'granted', soporte = tru
     subscribe: async op => { pasos.push('suscribe'); assert.equal(op.userVisibleOnly, true); actual = nuevaSub(op.applicationServerKey.buffer); return actual; } } };
   const ventana = soporte ? { PushManager: {}, Notification: { permission: permiso, requestPermission: async () => { pasos.push('permiso'); ventana.Notification.permission = responde; return responde; } } } : {};
   const navegador = soporte ? { serviceWorker: { getRegistration: async () => registro, register: async () => registro, ready: Promise.resolve(registro) } } : {};
+  const servidor = { fallo: '' };
   const api = async (ruta, cuerpo) => {
     pasos.push(ruta); llamadas.push({ ruta, cuerpo });
     if (falla[ruta]) throw falla[ruta];
-    return ruta === '/api/avisos/clave' ? { clave: claveW } : { ok: true };
+    return ruta === '/api/avisos/clave' ? { clave: claveW, ...(servidor.fallo ? { fallo: servidor.fallo } : {}) } : { ok: true };
   };
   const d = AvisosVY.crearAvisos({ $, api, demo, hayClave: () => clave, navegador, ventana, espera: 50 });
   const botones = () => ['activar', 'desactivar', 'probar'].filter(b => !$(`avisos-${b}`).hidden);
-  return { d, $, pasos, llamadas, botones, sub: () => actual, estado: () => $('avisos-estado').textContent, mensaje: () => $('avisos-mensaje').textContent, claveW };
+  return { d, $, servidor, pasos, llamadas, botones, sub: () => actual, estado: () => $('avisos-estado').textContent, mensaje: () => $('avisos-mensaje').textContent, claveW };
 }
 
 await testA('avisos (Ajustes): el permiso se pide solo al tocar Activar, antes que nada; queda suscripto y anotado', async () => {
@@ -4367,6 +4388,21 @@ await testA('avisos (Ajustes): en el demo no se pide permiso, no se suscribe ni 
   await m.d.probar(); await m.d.desactivar(); await m.d.sincronizar(); await m.d.alCerrarSesion();
   assert.deepEqual([m.pasos, m.botones()], [[], ['activar']]);
   assert.match(m.estado(), /Modo demo/);
+});
+
+await testA('avisos (Ajustes): si la revisión de preguntas viene fallando lo dice, en vez de darlos por andando', async () => {
+  const m = montarAvisos({ permiso: 'granted', suscripta: b64(Buffer.alloc(65, 4)) });
+  m.servidor.fallo = 'MercadoLibre no dio el token: invalid_grant';
+  await m.d.alAbrirAjustes();
+  assert.match(m.estado(), /activados en este dispositivo, pero la última revisión de preguntas falló.*invalid_grant/);
+  assert.deepEqual(m.botones(), ['desactivar', 'probar']);
+  m.servidor.fallo = '';
+  await m.d.alAbrirAjustes();
+  assert.equal(m.estado(), AvisosVY.TEXTOS.activos);
+  const nuevo = montarAvisos();
+  nuevo.servidor.fallo = 'La cuenta de MercadoLibre no está conectada.';
+  await nuevo.d.activar();
+  assert.match(nuevo.estado(), /pero la última revisión de preguntas falló.*no está conectada/);
 });
 
 await testA('avisos (Ajustes): fallas y estados viejos no dejan el dispositivo a medias', async () => {

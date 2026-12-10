@@ -7,6 +7,7 @@
      push:vapid     el par de claves (la privada no sale de acá)
      push:subs      los dispositivos anotados
      push:avisadas  los ids de las preguntas ya avisadas, y nada más
+     push:fallo     por qué falló la última revisión (solo mientras siga fallando)
 
    Se escribe solo cuando algo cambia (el plan gratis tiene un tope de
    escrituras por día y esto corre cada 10 minutos).
@@ -17,6 +18,7 @@ import { generarVapid, endpointValido, clavesValidas, enviar } from './webpush.j
 const VAPID = 'push:vapid';
 const SUBS = 'push:subs';
 const AVISADAS = 'push:avisadas';
+const FALLO = 'push:fallo';
 
 /* 5 dispositivos × 5 preguntas = 25 envíos: entra en los 50 pedidos por invocación del plan gratis. */
 export const MAX_DISPOSITIVOS = 5;
@@ -46,10 +48,12 @@ const err = (mensaje, status) => Object.assign(new Error(mensaje), { status });
 export const vapidGuardado = env => env.KV.get(VAPID, 'json');
 
 let generando = null;
-/** La clave PÚBLICA, que es lo único que sale. El par se genera la primera vez. */
+/** La clave PÚBLICA, que es lo único que sale (el par se genera la primera vez), y el `fallo` de la revisión si lo hay. */
 export async function clavePublica(env) {
+  const fallo = await env.KV.get(FALLO);
+  const con = clave => ({ clave, ...(fallo ? { fallo } : {}) });
   const guardado = await vapidGuardado(env);
-  if (guardado) return { clave: guardado.publica };
+  if (guardado) return con(guardado.publica);
   generando ||= (async () => {
     try {
       const nuevo = await generarVapid();
@@ -57,7 +61,14 @@ export async function clavePublica(env) {
       return nuevo.publica;
     } finally { generando = null; }
   })();
-  return { clave: await generando };
+  return con(await generando);
+}
+
+/** Anota por qué falló la revisión de preguntas, o que anduvo (''). Escribe solo cuando cambia. */
+export async function anotarRevision(env, motivo) {
+  if (((await env.KV.get(FALLO)) || '') === motivo) return;
+  if (motivo) await env.KV.put(FALLO, motivo);
+  else await env.KV.delete(FALLO);
 }
 
 export async function suscripciones(env) {

@@ -800,7 +800,9 @@ async function reservarIntento(env, { sello }, { registro, igual }, variante) {
   const previo = await yaPublicado(env.KV, intento);
   if (previo) return { previo: { ...previo, avisoDescripcion: null, yaHabiaSalido: true } };
   const marcas = [intento, delBorrador(registro, variante)];
-  if (!igual && (await Promise.all(marcas.map(m => hayIntento(env.KV, m)))).includes(true)) {
+  // Con talles se mira además si ese borrador había intentado salir suelto: agregarle talles tampoco crea otra sin pedirlo.
+  const mirar = variante ? [...marcas, delBorrador(registro)] : marcas;
+  if (!igual && (await Promise.all(mirar.map(m => hayIntento(env.KV, m)))).includes(true)) {
     throw Object.assign(new Error(EN_DUDA), { status: 423, incierto: true, enDuda: true });
   }
   const fallo = (await Promise.allSettled(marcas.map(m => anotarIntento(env.KV, m)))).find(r => r.status === 'rejected');

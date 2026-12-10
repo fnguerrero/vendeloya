@@ -5209,6 +5209,25 @@ await testA('Worker: después de un rechazo (4xx) se corrige y se publica sin pe
   assert.equal(creados.length, 3);
 }));
 
+await testA('Worker: si la publicación sin talles quedó en duda, agregarle talles tampoco crea nada sin pedirlo', () => publicadorFalso(async ({ publicarComoLaApp, cuerpo, creados, control }) => {
+  control.creaIgual = true;
+  control.alCrear = () => 'corte';
+  await publicarComoLaApp(cuerpo({ registro: 'reg-1' }));
+  control.alCrear = null;
+  const talles = [{ color: 'Rojo' }, { color: 'Azul' }];
+  const r = await publicarComoLaApp(cuerpo({ registro: 'reg-1', talles }));
+  assert.deepEqual([r.status, r.enDuda, creados.length], [502, true, 1]);
+  assert.equal((await publicarComoLaApp({ ...cuerpo({ registro: 'reg-1', talles }), publicarIgual: true })).status, 200);
+  assert.equal(creados.length, 3);
+  // después de un rechazo (4xx) no queda nada en duda: con talles sale como siempre
+  control.creaIgual = false;
+  control.alCrear = () => ({ status: 400, cuerpo: { message: 'precio muy bajo' } });
+  await publicarComoLaApp(cuerpo({ registro: 'reg-2' }));
+  control.alCrear = null;
+  assert.equal((await publicarComoLaApp(cuerpo({ registro: 'reg-2', talles }))).status, 200);
+  assert.equal(creados.length, 5);
+}));
+
 await testA('Worker: si se cortó a la mitad, el reintento devuelve las que salieron y la que quedó en duda no se crea sin pedirlo', () => publicadorFalso(async ({ publicarComoLaApp, cuerpo, creados, control }) => {
   const talles = [{ color: 'Rojo' }, { color: 'Azul' }];
   const esAzul = it => it.attributes.some(a => a.value_name === 'Azul');

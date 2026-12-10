@@ -5852,7 +5852,13 @@ function montarPreguntas({ api = async () => ({ ok: true }) } = {}) {
     const [, , ta, botones] = li.children;
     return { ta, sugerir: botones.children[0], enviar: botones.children[1] };
   };
-  return { fila, toasts, cuantas: () => $('pub-preguntas').children.length };
+  return { fila, toasts, pub, cuantas: () => $('pub-preguntas').children.length };
+}
+
+/** `api` que no contesta sola: `espera.borrador` / `espera.responder` dejan decidir cuándo (y cómo) llega cada una. */
+function apiAMano() {
+  const espera = {};
+  return { espera, api: ruta => new Promise((si, no) => (espera[ruta.split('/').at(-1)] = { si, no })) };
 }
 
 await testA('preguntas: contestar una no borra lo escrito en las otras', async () => {
@@ -5883,6 +5889,45 @@ await testA('preguntas: el borrador de Claude que llega tarde no pisa la respues
   await pedido;
   assert.equal(ta.value, 'Sí, sigue disponible');
   assert.equal(m.toasts.length, 1);
+});
+
+await testA('preguntas: el borrador que llega con la respuesta ya mandada (o mandándose) no avisa nada que tape «Respuesta enviada.»', async () => {
+  for (const enMarcha of [false, true]) for (const falla of [false, true]) {
+    const { espera, api } = apiAMano();
+    const m = montarPreguntas({ api });
+    const { ta, sugerir, enviar } = m.fila(0);
+    const pedido = sugerir.onclick();
+    ta.value = 'No, ya la vendí';
+    const envio = enviar.onclick();
+    if (!enMarcha) { espera.responder.si({ ok: true }); await envio; }
+    if (falla) espera.borrador.no(new Error('Claude no contestó')); else espera.borrador.si({ texto: 'Sí, sigue disponible' });
+    await pedido;
+    if (enMarcha) { espera.responder.si({ ok: true }); await envio; }
+    assert.deepEqual(m.toasts, ['Respuesta enviada.'], `envío en marcha: ${enMarcha}, borrador con error: ${falla}`);
+  }
+});
+
+await testA('preguntas: lo que se mandó sin esperar la sugerencia no se cambia por ella; y con otra publicación abierta no hay cartel', async () => {
+  const { espera, api } = apiAMano();
+  const m = montarPreguntas({ api });
+  const { ta, sugerir, enviar } = m.fila(0);
+  // ya estaba escrito al pedirla: si el envío falla, en la caja sigue lo que se mandó
+  ta.value = 'No, ya la vendí';
+  let pedido = sugerir.onclick();
+  const envio = enviar.onclick();
+  espera.borrador.si({ texto: 'Sí, sigue disponible' });
+  await pedido;
+  espera.responder.no(new Error('Sin señal.'));
+  await envio;
+  assert.equal(ta.value, 'No, ya la vendí');
+  assert.deepEqual(m.toasts, ['Sin señal.']);
+  // mientras Claude pensaba se pasó a otra publicación: el cartel hablaría de una pregunta que no está a la vista
+  pedido = sugerir.onclick();
+  ta.value = 'Otra cosa';
+  m.pub.preguntas = [{ id: '9', registroId: 'reg-2', texto: '¿Color?', fecha: '' }];
+  espera.borrador.si({ texto: 'Sí, sigue disponible' });
+  await pedido;
+  assert.deepEqual([m.toasts.length, ta.value], [1, 'Otra cosa']);
 });
 
 console.log(`\n${n} tests en verde`);

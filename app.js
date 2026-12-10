@@ -2389,14 +2389,19 @@ function dibujarPreguntas() {
       sugerir.disabled = true;
       sugerir.textContent = 'Pensando…';
       const antes = ta.value;
+      // Si mientras tanto la respuesta se mandó (o se está mandando), o la pregunta ya no está en la lista, la sugerencia
+      // se descarta en silencio: un cartel suyo taparía «Respuesta enviada.» y parecería que no salió.
+      const vigente = () => !enviar.disabled && pub.preguntas.some(x => x.id === q.id);
       try {
         const r = await api(`/api/preguntas/${q.id}/borrador`, { registroId: q.registroId, pregunta: q.texto });
         // Mientras Claude pensaba se pudo escribir la respuesta: eso no se cambia, o se mandaría un texto por otro.
-        if (ta.value === antes) {
-          ta.value = r.texto;
-          ta.focus();
-        } else toast('Dejé lo que escribiste. Si querés la sugerencia, tocá de nuevo «Sugerir respuesta».');
-      } catch (e) { toast(e.message); }
+        if (vigente()) {
+          if (ta.value === antes) {
+            ta.value = r.texto;
+            ta.focus();
+          } else toast('Dejé lo que escribiste. Si querés la sugerencia, tocá de nuevo «Sugerir respuesta».');
+        }
+      } catch (e) { if (vigente()) toast(e.message); }
       sugerir.disabled = false;
       sugerir.textContent = '✨ Sugerir respuesta';
     };

@@ -5777,4 +5777,38 @@ test('la foto principal: «Usar de portada» va arriba y «Editar foto» abajo, 
   assert.match(css, /^\.editar-foto \{[^}]*right: 8px; bottom: 8px;/m);
 });
 
+/* ---------- preguntas del panel: el dibujo REAL de app.js con un DOM de mentira ---------- */
+
+/** `dibujarPreguntas` sobre dos preguntas; `fila(i)` da el texto y los botones de la que se ve en ese lugar. */
+function montarPreguntas({ api = async () => ({ ok: true }) } = {}) {
+  const nuevo = tag => ({ tag, children: [], dataset: {}, value: '', disabled: false, textContent: '', setAttribute() {}, focus() {},
+    append(...x) { this.children.push(...x); }, replaceChildren(...x) { this.children = x; } });
+  const els = {};
+  const $ = id => (els[id] ||= nuevo(id));
+  const pub = { preguntas: [{ id: '1', registroId: 'reg-1', texto: '¿Sigue?', fecha: '' }, { id: '2', registroId: 'reg-1', texto: '¿Mide?', fecha: '' }] };
+  const toasts = [];
+  let dibujar;
+  const panel = { preguntaRespondida: q => { pub.preguntas = pub.preguntas.filter(x => x.id !== q.id); dibujar(); } };
+  const deps = { $, pub, api, panel, document: { createElement: nuevo }, toast: t => toasts.push(t), fecha: () => '' };
+  dibujar = new Function(...Object.keys(deps), `${/^function dibujarPreguntas\([\s\S]*?^\}/m.exec(fuenteApp)[0]}\nreturn dibujarPreguntas;`)(...Object.values(deps));
+  dibujar();
+  const fila = i => {
+    const li = $('pub-preguntas').children[i];
+    const [, , ta, botones] = li.children;
+    return { ta, sugerir: botones.children[0], enviar: botones.children[1] };
+  };
+  return { fila, toasts, cuantas: () => $('pub-preguntas').children.length };
+}
+
+await testA('preguntas: contestar una no borra lo escrito en las otras', async () => {
+  const m = montarPreguntas();
+  const otra = m.fila(1);
+  otra.ta.value = 'Mide 180 cm';
+  m.fila(0).ta.value = 'Sí, sigue';
+  await m.fila(0).enviar.onclick();
+  assert.equal(m.cuantas(), 1);
+  assert.equal(m.fila(0).ta.value, 'Mide 180 cm');
+  assert.equal(m.fila(0).ta, otra.ta, 'es la misma caja, no una redibujada');
+});
+
 console.log(`\n${n} tests en verde`);

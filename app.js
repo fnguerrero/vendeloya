@@ -2364,8 +2364,12 @@ const accionPublicacion = panel.accion;
 function dibujarPreguntas() {
   const lista = pub.preguntas;
   $('pub-preguntas-vacio').hidden = lista.length > 0;
+  // La que ya está dibujada se deja como está: al contestar una, lo escrito (o lo que se está enviando) en las demás no se pierde.
+  const dibujadas = new Map([...$('pub-preguntas').children].map(li => [li.dataset.id, li]));
   $('pub-preguntas').replaceChildren(...lista.map(q => {
+    if (dibujadas.has(q.id)) return dibujadas.get(q.id);
     const li = document.createElement('li');
+    li.dataset.id = q.id;
     const texto = document.createElement('p');
     texto.className = 'pregunta-texto';
     texto.textContent = q.texto;

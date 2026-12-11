@@ -196,19 +196,22 @@ function recorteCompleto() {
 
 /** El recorte en píxeles de la foto. Con 1:1 los dos lados salen iguales: las fracciones vienen
  *  de la vista, que tiene los lados redondeados, y al pasarlas pueden diferir en 1 o 2 px. */
-function recorteEnPixeles() {
-  const t = editor.trabajo, r = editor.recorte;
+function recorteEnPixeles(ed = editor) {
+  const t = ed.trabajo, r = ed.recorte;
   let w = Math.max(1, Math.round(r.w * t.width)), h = Math.max(1, Math.round(r.h * t.height));
-  if (editor.aspecto === 1) w = h = Math.min(w, h);
+  if (ed.aspecto === 1) w = h = Math.min(w, h);
   return { x: Math.round(r.x * t.width), y: Math.round(r.y * t.height), w, h };
 }
 
-/** El rectángulo más grande con esa proporción, centrado en la foto. */
-function recorteConAspecto(aspecto) {
-  const W = editor.trabajo.width, H = editor.trabajo.height;
+/** El rectángulo más grande con esa proporción, centrado en una foto de W × H (en fracciones). */
+function recorteCentrado(W, H, aspecto) {
   let w = W, h = W / aspecto;
   if (h > H) { h = H; w = H * aspecto; }
-  editor.recorte = { x: (W - w) / 2 / W, y: (H - h) / 2 / H, w: w / W, h: h / H };
+  return { x: (W - w) / 2 / W, y: (H - h) / 2 / H, w: w / W, h: h / H };
+}
+
+function recorteConAspecto(aspecto) {
+  editor.recorte = recorteCentrado(editor.trabajo.width, editor.trabajo.height, aspecto);
 }
 
 function elegirAspecto(valor) {
@@ -352,11 +355,16 @@ function girarTrabajo(sentido) {
   armarVista();
 }
 
-async function cargarTrabajo(url) {
+/** La foto en un lienzo, a tamaño real. */
+async function lienzoDeFoto(url) {
   const img = await cargarImagen(url);
   const t = nuevoLienzo(img.naturalWidth, img.naturalHeight);
   t.getContext('2d').drawImage(img, 0, 0);
-  editor.trabajo = t;
+  return t;
+}
+
+async function cargarTrabajo(url) {
+  editor.trabajo = await lienzoDeFoto(url);
 }
 
 function pintarAjustes() {
@@ -409,19 +417,20 @@ function pintarOrden() {
   $('editor-original').hidden = !estado.fotos[i]?.original;
 }
 
-/** La foto editada y, si le queda margen blanco, dónde está la foto adentro. */
-function exportar() {
-  const t = editor.trabajo;
-  const { x: sx, y: sy, w: sw, h: sh } = recorteEnPixeles();
-  let zona = editor.zona && zonaEnCorte(editor.zona, { x: sx / t.width, y: sy / t.height, w: sw / t.width, h: sh / t.height });
+/** La foto editada y, si le queda margen blanco, dónde está la foto adentro. `ed` es lo que se le hace: el editor abierto o
+ *  lo que arma «Cuadrar todas las fotos» (trabajo, recorte, aspecto, ajustes, completar y zona). */
+function exportar(ed = editor) {
+  const t = ed.trabajo;
+  const { x: sx, y: sy, w: sw, h: sh } = recorteEnPixeles(ed);
+  let zona = ed.zona && zonaEnCorte(ed.zona, { x: sx / t.width, y: sy / t.height, w: sw / t.width, h: sh / t.height });
   const esc = Math.min(1, LADO_FOTO / Math.max(sw, sh));
   const salida = nuevoLienzo(sw * esc, sh * esc);
   const c = salida.getContext('2d', { willReadFrequently: true });
   c.drawImage(t, sx, sy, sw, sh, 0, 0, salida.width, salida.height);
-  if (hayAjustes(editor.ajustes)) c.putImageData(blanquearMargen(aplicarAjustes(c.getImageData(0, 0, salida.width, salida.height), editor.ajustes), zona), 0, 0);
+  if (hayAjustes(ed.ajustes)) c.putImageData(blanquearMargen(aplicarAjustes(c.getImageData(0, 0, salida.width, salida.height), ed.ajustes), zona), 0, 0);
   // El blanco se suma después de los ajustes: el margen queda blanco aunque se baje el brillo.
-  if (editor.completar) zona = zonaEnCuadrado(zona || { x: 0, y: 0, w: 1, h: 1 }, salida.width, salida.height);
-  const dataUrl = (editor.completar ? enCuadradoBlanco(salida) : salida).toDataURL('image/jpeg', 0.9);
+  if (ed.completar) zona = zonaEnCuadrado(zona || { x: 0, y: 0, w: 1, h: 1 }, salida.width, salida.height);
+  const dataUrl = (ed.completar ? enCuadradoBlanco(salida) : salida).toDataURL('image/jpeg', 0.9);
   // Si la zona ocupa toda la foto, ya no hay margen que cuidar.
   return { dataUrl, zona: zona && (zona.w < 0.999999 || zona.h < 0.999999) ? zona : null };
 }
@@ -435,7 +444,15 @@ function huboCambios() {
 function aplicarEdicion() {
   const f = estado.fotos[editor.idx];
   if (!f || !editor.trabajo || !huboCambios()) { $('editor').close(); return; }
-  const { dataUrl, zona } = exportar();
+  reemplazarFoto(f, exportar());
+  editor.girado = false;
+  $('editor').close();
+  fotosCambiaron({ portada: editor.idx === 0 });
+  toast('Foto editada. Podés volver a la original cuando quieras.');
+}
+
+/** Pone en la foto lo que se le hizo, guardando la original para poder volver. */
+function reemplazarFoto(f, { dataUrl, zona }) {
   if (!f.original) {                       // la primera vez se guarda la original (con su margen, si ya lo traía)
     f.original = f.dataUrl;
     if (f.zona) f.zonaOriginal = f.zona;
@@ -443,10 +460,19 @@ function aplicarEdicion() {
   f.dataUrl = dataUrl;
   if (zona) f.zona = zona; else delete f.zona;
   delete f.id;                            // cambió: MercadoLibre la tiene que volver a subir
-  editor.girado = false;
-  $('editor').close();
-  fotosCambiaron({ portada: editor.idx === 0 });
-  toast('Foto editada. Podés volver a la original cuando quieras.');
+}
+
+/* ---------- dejar cuadrada una foto sin abrir el editor (lo usa «Cuadrar todas las fotos») ---------- */
+
+/** La foto cuadrada: `recortar` es «Llenar el cuadro» (el centro, 1:1) y cualquier otro modo, «Completar con blanco».
+ *  No cambia la foto: devuelve cómo quedaría, para mostrarlo antes. */
+async function cuadrarFoto(foto, modo) {
+  const trabajo = await lienzoDeFoto(foto.dataUrl);
+  const recortar = modo === 'recortar';
+  return exportar({
+    trabajo, aspecto: recortar ? 1 : null, completar: !recortar, ajustes: AJUSTES_CERO, zona: foto.zona || null,
+    recorte: recortar ? recorteCentrado(trabajo.width, trabajo.height, 1) : { x: 0, y: 0, w: 1, h: 1 }
+  });
 }
 
 /* ---------- eventos ---------- */

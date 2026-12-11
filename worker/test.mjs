@@ -5674,7 +5674,7 @@ async function montarEditor(medidas = '1200x675', pantalla = 800) {
     toast() {}, fotosCambiaron() {}, moverFoto() {}
   };
   const fuente = readFileSync(new URL('../editor.js', import.meta.url), 'utf8');
-  const m = new Function(...Object.keys(deps), `${fuente}\nreturn { editor, abrirEditor, huboCambios, girarZona };`)(...Object.values(deps));
+  const m = new Function(...Object.keys(deps), `${fuente}\nreturn { editor, abrirEditor, huboCambios, girarZona, cuadrarFoto, reemplazarFoto };`)(...Object.values(deps));
   await m.abrirEditor(0);
   return { ...m, $, estado, salidas, aspectos, original, tocar: id => $(id).click() };
 }
@@ -6072,6 +6072,147 @@ await testA('respuestas guardadas: la de post-venta queda como borrador de esa v
   await m.botones()[0].onclick();
   assert.equal(m.$('ventas-texto').value, 'Mañana de 10 a 18.');
   assert.match(fuenteApp, /\$\('ventas-frases'\)\.replaceChildren\(respuestas\.barra\(\$\('ventas-texto'\), \{ max: VentasML\.MAX_MENSAJE, alInsertar: ventasML\.escribir \}\)\);/);
+});
+
+/* ---------- cuadrar todas las fotos: cuadrar.js real con el «cómo queda» real de editor.js ---------- */
+
+const CuadrarVY = createRequire(import.meta.url)('../cuadrar.js');
+const fotoF = (medidas, extra = {}) => ({ dataUrl: `data:image/jpeg;fake,${medidas}`, ...extra });
+
+/** El diálogo real; `frenar` deja las vistas previas esperando hasta `soltar()`. */
+async function montarCuadrar(fotos, { frenar = false, mala = null } = {}) {
+  const ed = await montarEditor('900x900');
+  const els = new Map();
+  const crear = tag => ({ tag, hijos: [], textContent: '', className: '', hidden: false, disabled: false, atributos: {}, setAttribute(k, v) { this.atributos[k] = v; },
+    replaceChildren(...h) { this.hijos = h; }, append(...h) { this.hijos.push(...h); } });
+  const $ = id => { if (!els.has(id)) els.set(id, Object.assign(crear('x'), { open: false, showModal() { this.open = true; }, close() { this.open = false; } })); return els.get(id); };
+  const estado = { fotos, registro: 'reg-1' };
+  const avisos = [], cambios = [], esperando = [];
+  const d = CuadrarVY.crearCuadrar({
+    $, crear, toast: (texto, opciones) => avisos.push({ texto, ...opciones }), fotos: () => estado.fotos, registro: () => estado.registro,
+    medir: async url => { const [ancho, alto] = url.split(',')[1].split('x').map(Number); return { ancho, alto }; },
+    cuadrarFoto: async (foto, modo) => {
+      if (frenar) await new Promise(r => esperando.push(r));
+      if (foto === mala) throw new Error('rota');
+      return ed.cuadrarFoto(foto, modo);
+    },
+    reemplazarFoto: ed.reemplazarFoto,
+    cambiaron: o => cambios.push(o)
+  });
+  const vistas = () => $('cuadrar-lista').hijos.map(li => li.hijos.map(f => f.hijos[0].src.split(',')[1]));
+  const soltar = async () => { while (esperando.length) { esperando.shift()(); await tick(); } };
+  await d.revisar();
+  return { d, $, estado, avisos, cambios, vistas, soltar, ed };
+}
+
+await testA('cuadrar una foto: lo mismo que «Completar con blanco» y «Llenar el cuadro» del editor, sin cambiarla', async () => {
+  for (const [boton, modo, medida] of [['editor-blanco', 'blanco', '1200x1200'], ['editor-llenar', 'recortar', '675x675']]) {
+    const m = await montarEditor('1200x675');
+    const foto = { ...m.estado.fotos[0] };
+    const sola = await m.cuadrarFoto(m.estado.fotos[0], modo);
+    assert.deepEqual(m.estado.fotos[0], foto, 'solo muestra cómo quedaría');
+    m.tocar(boton);
+    m.tocar('editor-aplicar');
+    assert.equal(sola.dataUrl, m.estado.fotos[0].dataUrl);
+    assert.equal(sola.dataUrl, `data:image/jpeg;fake,${medida}`);
+    assert.deepEqual(sola.zona ?? null, m.estado.fotos[0].zona ?? null);
+  }
+  const m = await montarEditor('900x900');
+  const recorte = await m.cuadrarFoto(fotoF('1201x900'), 'recortar');
+  assert.deepEqual(m.salidas.at(-1).ops.find(o => o[0] === 'draw').slice(2), [151, 0, 900, 900, 0, 0, 900, 900], 'el centro');
+  assert.equal(recorte.zona, null);
+  assert.equal((await m.cuadrarFoto(fotoF('2400x1200'), 'blanco')).dataUrl, 'data:image/jpeg;fake,1200x1200', 'no pasa del lado máximo');
+});
+
+await testA('cuadrar todas: el botón sale solo si alguna no es cuadrada, y nada cambia hasta confirmar', async () => {
+  const cuadradas = await montarCuadrar([fotoF('900x900')]);
+  assert.equal(cuadradas.$('cuadrar-abrir').hidden, true);
+  assert.equal(cuadradas.d.abrir(), undefined);
+  assert.equal(cuadradas.$('cuadrar').open, false);
+
+  const fotos = [fotoF('1200x675', { id: 'P1' }), fotoF('900x900', { id: 'P2' }), fotoF('600x800', { id: 'P3' })];
+  const copia = JSON.parse(JSON.stringify(fotos));
+  const m = await montarCuadrar(fotos);
+  assert.deepEqual([m.$('cuadrar-abrir').hidden, m.$('cuadrar-abrir').textContent], [false, '▣ Cuadrar todas las fotos (2 no son cuadradas)']);
+  await m.d.abrir();
+  assert.deepEqual([m.$('cuadrar-blanco').atributos['aria-pressed'], m.$('cuadrar-recortar').atributos['aria-pressed']], ['true', 'false'], 'con blanco por defecto');
+  assert.deepEqual(m.vistas(), [['1200x675', '1200x1200'], ['600x800', '800x800']]);
+  await m.d.elegir('recortar');
+  assert.deepEqual(m.vistas(), [['1200x675', '675x675'], ['600x800', '600x600']]);
+  assert.equal(m.$('cuadrar-si').textContent, 'Cuadrar 2 fotos');
+  m.d.cerrar();
+  m.d.confirmar();   // cerrado: no hace nada
+  assert.deepEqual([fotos, m.cambios.length], [copia, 0]);
+  await m.d.abrir();
+  assert.equal(m.$('cuadrar-blanco').atributos['aria-pressed'], 'true', 'cada vez arranca en blanco');
+});
+
+await testA('cuadrar todas: confirmar guarda la original, y «Deshacer» deja todo como estaba (menos lo que se cambió después)', async () => {
+  const zona = { x: 0, y: 0.25, w: 1, h: 0.5 };
+  const fotos = [fotoF('1200x675', { id: 'P1' }), fotoF('900x900', { id: 'P2' }), fotoF('600x800', { id: 'P3', original: 'data:image/jpeg;fake,1x2', zona })];
+  const copia = JSON.parse(JSON.stringify(fotos));
+  const m = await montarCuadrar(fotos);
+  await m.d.abrir();
+  m.d.confirmar();
+  assert.deepEqual(fotos.map(f => f.dataUrl.split(',')[1]), ['1200x1200', '900x900', '800x800']);
+  assert.deepEqual([fotos[0].original, 'id' in fotos[0], fotos[2].original], [copia[0].dataUrl, false, 'data:image/jpeg;fake,1x2'], 'la primera original no se pierde');
+  assert.deepEqual(fotos[1], copia[1], 'la cuadrada no se toca');
+  assert.deepEqual([m.cambios, m.$('cuadrar-deshacer').hidden, m.avisos[0].accion], [[{ portada: true }], false, 'Deshacer']);
+  await m.d.revisar();
+  assert.deepEqual([m.$('cuadrar-abrir').hidden, m.$('cuadrar-deshacer').hidden], [true, false]);
+  m.avisos[0].alAccion();
+  assert.deepEqual(fotos, copia);
+  assert.equal(m.$('cuadrar-deshacer').hidden, true);
+
+  await m.d.revisar();
+  await m.d.abrir();
+  m.d.confirmar();
+  fotos[0].dataUrl = 'data:image/jpeg;fake,500x500';   // editada después
+  m.d.deshacer();
+  assert.equal(fotos[0].dataUrl, 'data:image/jpeg;fake,500x500');
+  assert.deepEqual(fotos[2], copia[2]);
+  assert.match(m.avisos.at(-1).texto, /quedan como están/);
+
+  await m.d.revisar();
+  await m.d.abrir();
+  m.d.confirmar();
+  const quedo = JSON.stringify(fotos);
+  m.estado.registro = 'reg-2';   // se pasó a otro borrador: ahí no hay nada que deshacer
+  await m.d.revisar();
+  assert.equal(m.$('cuadrar-deshacer').hidden, true);
+  m.d.deshacer();
+  assert.equal(JSON.stringify(fotos), quedo);
+});
+
+await testA('cuadrar todas: no se confirma a medio armar, una vista previa vieja no pisa a la nueva y una foto rota queda como está', async () => {
+  const mala = fotoF('300x200');
+  const fotos = [fotoF('1200x675'), mala];
+  const m = await montarCuadrar(fotos, { frenar: true, mala });
+  const primera = m.d.abrir();
+  assert.deepEqual([m.$('cuadrar-si').disabled, m.$('cuadrar-estado').textContent], [true, 'Armando la vista previa…']);
+  m.d.confirmar();
+  assert.equal(m.cambios.length, 0);
+  const segunda = m.d.elegir('recortar');
+  await m.soltar();
+  await Promise.all([primera, segunda]);
+  assert.deepEqual(m.vistas(), [['1200x675', '675x675']], 'manda lo último que se eligió');
+  assert.match(m.$('cuadrar-estado').textContent, /Una foto no se pudo leer/);
+  assert.equal(m.$('cuadrar-si').textContent, 'Cuadrar 1 foto');
+  m.d.confirmar();
+  assert.equal(mala.dataUrl, 'data:image/jpeg;fake,300x200');
+  assert.equal(fotos[0].dataUrl, 'data:image/jpeg;fake,675x675');
+});
+
+test('cuadrar todas está cableado y solo corre si se toca: ni abrir fotos ni guardar la llaman', () => {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const fuente = readFileSync(new URL('../cuadrar.js', import.meta.url), 'utf8');
+  for (const id of new Set([...fuente.matchAll(/\$\('(cuadrar[\w-]*)'/g)].map(m => m[1]))) assert.equal(html.split(`id="${id}"`).length, 2, `id ${id} una sola vez`);
+  assert.ok(html.indexOf('src="cuadrar.js') > 0 && html.indexOf('src="cuadrar.js') < html.indexOf('src="app.js'));
+  for (const [id, fn] of [['cuadrar-abrir', 'abrir'], ['cuadrar-deshacer', 'deshacer'], ['cuadrar-si', 'confirmar'], ['cuadrar-no', 'cerrar'], ['cuadrar-cerrar', 'cerrar']]) {
+    assert.ok(fuenteApp.includes(`$('${id}').addEventListener('click', cuadrado.${fn});`), id);
+  }
+  assert.doesNotMatch(fuenteApp, /cuadrado\.(confirmar|abrir)\(/);
+  assert.equal(fuenteApp.split('cuadrarFoto(').length, 2, 'solo la usa el diálogo');
 });
 
 console.log(`\n${n} tests en verde`);

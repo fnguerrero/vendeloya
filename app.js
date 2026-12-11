@@ -966,6 +966,7 @@ function dibujarFotosRevision(vista = 0) {
   cuenta.title = 'Fotos de la publicación';
   $('fotos-revision').append(cuenta);
   elegirFoto(Math.max(0, Math.min(vista, estado.fotos.length - 1)));
+  cuadrado.revisar();   // ofrece «Cuadrar todas las fotos» si alguna no lo es
 }
 
 /**
@@ -1004,6 +1005,27 @@ $('usar-portada').addEventListener('click', async () => {
   toast('Listo, esa es la portada ahora.');
   await guardar({ fotos: estado.fotos, ...(await miniatura()) });
 });
+
+/* Cuadrar todas las fotos (el diálogo está en cuadrar.js; cómo queda cada una, en editor.js). Solo si se toca. */
+const cuadrado = CuadrarVY.crearCuadrar({
+  $, toast, crear: etiqueta => document.createElement(etiqueta), fotos: () => estado.fotos, registro: () => estado.registroId,
+  medir: url => new Promise((ok, mal) => {
+    const img = new Image();
+    img.onload = () => ok({ ancho: img.naturalWidth, alto: img.naturalHeight });
+    img.onerror = () => mal(new Error('No se pudo leer la foto.'));
+    img.src = url;
+  }),
+  cuadrarFoto: (foto, modo) => cuadrarFoto(foto, modo),
+  reemplazarFoto: (foto, nueva) => reemplazarFoto(foto, nueva),
+  cambiaron: opciones => fotosCambiaron(opciones)
+});
+$('cuadrar-abrir').addEventListener('click', cuadrado.abrir);
+$('cuadrar-deshacer').addEventListener('click', cuadrado.deshacer);
+$('cuadrar-blanco').addEventListener('click', () => cuadrado.elegir('blanco'));
+$('cuadrar-recortar').addEventListener('click', () => cuadrado.elegir('recortar'));
+$('cuadrar-si').addEventListener('click', cuadrado.confirmar);
+$('cuadrar-no').addEventListener('click', cuadrado.cerrar);
+$('cuadrar-cerrar').addEventListener('click', cuadrado.cerrar);
 
 /* Si se editó el título o la descripción, se puede volver a lo que propuso la IA. */
 function marcarPropuesta() {

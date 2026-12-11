@@ -251,6 +251,17 @@ dialog.frases-dialogo .titulo-seccion h2 { margin: 0; font-size: 1.05rem; }
 .enlace.peligro-chico { color: var(--error); }
 #frases-contador { margin: 4px 0 0; text-align: right; }
 
+/* Cuadrar todas las fotos: antes y después de cada una, sobre gris para que se vea el margen blanco */
+.cuadrar-barra { display: flex; flex-wrap: wrap; gap: 0 16px; }
+dialog.cuadrar { width: min(480px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; }
+dialog.cuadrar .titulo-seccion h2 { margin: 0; font-size: 1.05rem; }
+.cuadrar-lista { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 10px; }
+.cuadrar-lista li { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.cuadrar-lista figure { margin: 0; min-width: 0; text-align: center; }
+.cuadrar-lista img { display: block; width: 100%; aspect-ratio: 1; object-fit: contain; background: #8a8a8a; border-radius: var(--radio); }
+.cuadrar-lista figcaption { margin-top: 2px; color: var(--suave); font-size: .8rem; }
+#cuadrar-estado:empty { display: none; }
+
 /* Panel de una publicación: precio, estado y preguntas */
 dialog.pub { width: min(520px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; }
 dialog.pub .titulo-seccion h2 { margin: 0; font-size: 1.05rem; }

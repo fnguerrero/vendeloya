@@ -88,12 +88,19 @@
       aviso.setAttribute?.('role', 'status');
       const b = { caja, chips, aviso, campo, max, alInsertar };
       caja.append(renglon('summary', '', 'Respuestas guardadas'), chips, aviso, boton('enlace', 'Crear o editar mis respuestas', abrir));
-      for (const vieja of barras) if (vieja.caja.isConnected === false) barras.delete(vieja);
       barras.add(b);
       pintarBarra(b);
       // La lista pudo cambiar mientras estaba cerrado.
       caja.ontoggle = () => { if (caja.open) pintarBarra(b); };
       return caja;
+    }
+
+    /** Al cambiar la lista. Las que ya salieron de la página se descartan acá (recién creadas todavía no están en ella). */
+    function pintarBarras() {
+      for (const b of barras) {
+        if (b.caja.isConnected === false) barras.delete(b);
+        else pintarBarra(b);
+      }
     }
 
     /* ---- el diálogo para crear, editar y borrar ---- */
@@ -127,7 +134,7 @@
       $('frases-cancelar').hidden = editando === null;
       $('frases-deshacer').hidden = !borrada;
       contar();
-      for (const b of barras) pintarBarra(b);
+      pintarBarras();
     }
 
     function abrir() {
@@ -205,7 +212,7 @@
       const antes = textos();
       const despues = sanear([...antes, ...sanear(nuevas)]);
       if (despues.length === antes.length || !escribirLista(despues)) return 0;
-      for (const b of barras) pintarBarra(b);
+      pintarBarras();
       return despues.length - antes.length;
     }
 

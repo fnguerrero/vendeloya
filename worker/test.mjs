@@ -6039,6 +6039,12 @@ await testA('respuestas guardadas: los botones de cada cuadro se actualizan al c
   assert.deepEqual([b.chips().map(c => c.textContent), b.aviso.textContent], [['Gracias por la compra.'], '']);
   m.d.borrar('Gracias por la compra.');
   assert.equal(b.chips().length, 0);
+  // dos preguntas: las dos barras se crean antes de estar en la página
+  const crearFuera = () => { const x = m.barra(m.crear('textarea'), {}); x.caja.isConnected = false; return x; };
+  const barras = [crearFuera(), crearFuera()];
+  barras.forEach(x => { x.caja.isConnected = true; });
+  m.nueva('Sí, sigue.');
+  assert.deepEqual(barras.map(x => x.chips().map(c => c.textContent)), [['Sí, sigue.'], ['Sí, sigue.']]);
 });
 
 await testA('respuestas guardadas: no entran datos solos, y van en el respaldo sin romper los de antes', async () => {

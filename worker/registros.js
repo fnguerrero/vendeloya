@@ -11,7 +11,7 @@
    pueda terminar en el celu, y para que recargar la página no borre nada.
    ============================================================ */
 
-import { resumenRegistro, actualizarIndice, MAX_HISTORIAL } from './logica.js';
+import { resumenRegistro, actualizarIndice, costosDeRegistro, MAX_HISTORIAL } from './logica.js';
 
 const ID_VALIDO = /^[a-zA-Z0-9-]{8,64}$/;
 const CAMPOS = ['fotos', 'thumb', 'analisis', 'publicacion', 'estado', 'ml'];
@@ -62,6 +62,30 @@ export async function publicadas(env) {
   }
   if (cambio) await env.KV.put('regs', JSON.stringify(idx));
   return idx.filter(r => r.estado === 'publicada' && r.mlId).map(r => ({ id: r.id, mlId: r.mlId, mlItems: r.mlItems || null }));
+}
+
+/**
+ * El costo y el envío cargados en esos registros (Map id → { costo, envio, gratis }). Salen del índice; si es de antes y no
+ * los trae, el registro se lee una vez y quedan anotados.
+ */
+export async function costosDe(env, ids) {
+  const res = new Map();
+  const leidos = new Map();
+  for (const r of await indice(env)) {
+    if (!ids.has(r.id)) continue;
+    if (r.costos !== undefined) { res.set(r.id, r.costos); continue; }
+    const reg = await env.KV.get(`reg:${r.id}`, 'json');
+    if (reg) leidos.set(r.id, costosDeRegistro(reg.publicacion));
+  }
+  if (!leidos.size) return res;
+  for (const [id, costos] of leidos) res.set(id, costos);
+  // Leer los registros tarda: se anota sobre el índice de ahora, no sobre el de antes.
+  try {
+    const idx = await indice(env);
+    for (const r of idx) if (r.costos === undefined && leidos.has(r.id)) r.costos = leidos.get(r.id);
+    await env.KV.put('regs', JSON.stringify(idx));
+  } catch { console.log('costos: no se pudieron anotar en el historial'); }
+  return res;
 }
 
 /** Cuántos registros más entran en el historial sin empujar afuera a ninguno. */

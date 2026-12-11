@@ -33,10 +33,17 @@ export function mensajePermisoVentas(que) {
 /** El mismo error, o el que explica qué permiso activar si MercadoLibre lo bloqueó por eso. */
 export const errorDeVentas = (e, que) => (bloqueoPorPermisos(e) ? err(mensajePermisoVentas(que), 403) : e);
 
-/** id de MercadoLibre → registro de la app y, si es una publicación con talles o colores, cuál es. */
-export function indiceDeRegistros(publicadas, titulos = new Map()) {
+/** id de MercadoLibre → registro de la app y, si es una publicación con talles o colores, cuál es. `costos`: lo que se
+ *  cargó en cada registro (para calcular cuánto queda de cada venta). */
+export function indiceDeRegistros(publicadas, titulos = new Map(), costos = new Map()) {
   return new Map((publicadas || []).flatMap(p => itemsDeRegistro(p)
-    .map(i => [i.id, { registroId: p.id, titulo: titulos.get(p.id) || null, talle: i.talle || null, color: i.color || null }])));
+    .map(i => [i.id, { registroId: p.id, titulo: titulos.get(p.id) || null, talle: i.talle || null, color: i.color || null, costos: costos.get(p.id) || null }])));
+}
+
+/** La comisión de MercadoLibre de un renglón: `sale_fee` viene por unidad. null = no la mandó (no es cero). */
+function comisionDe(renglon, cantidad) {
+  const unidad = numero(renglon?.sale_fee);
+  return unidad === null || unidad < 0 ? null : Math.round(unidad * cantidad * 100) / 100;
 }
 
 function variante(item, registro) {
@@ -76,13 +83,16 @@ export function fichaVenta(orden, registrosPorMl = new Map()) {
     productos: (orden.order_items || []).map(l => {
       const item = l?.item || {};
       const registro = registrosPorMl.get(item.id);
+      const cantidad = numero(l?.quantity) ?? 1;
       return {
         mlId: item.id || null,
         titulo: item.title || registro?.titulo || item.id || 'Producto',
         variante: variante(item, registro),
-        cantidad: numero(l?.quantity) ?? 1,
+        cantidad,
         precio: numero(l?.unit_price),
-        registroId: registro?.registroId || null
+        registroId: registro?.registroId || null,
+        comision: comisionDe(l, cantidad),
+        ...(registro?.costos ? { costo: registro.costos.costo, costoEnvio: registro.costos.envio, envioGratis: registro.costos.gratis } : {})
       };
     })
   };

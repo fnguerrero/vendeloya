@@ -436,6 +436,14 @@ export function aplicarGtin(atributos, codigoLeido) {
   });
 }
 
+/** Lo cargado en «Costos y ganancia», para calcular cuánto queda de cada venta. 0 = sin cargar. Con «Solo retiro» no hay
+ *  envío que pagar, aunque haya quedado un monto escrito. */
+export function costosDeRegistro(publicacion) {
+  const p = publicacion || {};
+  const monto = v => (Number(v) > 0 ? Number(v) : 0);
+  return { costo: monto(p.costo), envio: p.envio === 'retiro' ? 0 : monto(p.costoEnvio), gratis: p.envio === 'me2' && !!p.envioGratis };
+}
+
 /** Lo que muestra el historial de un registro: liviano, sin las fotos grandes. */
 export function resumenRegistro(reg) {
   const p = reg.publicacion || {};
@@ -451,6 +459,7 @@ export function resumenRegistro(reg) {
     thumb: reg.thumb || '',
     permalink: reg.ml?.permalink || '',
     mlId: reg.ml?.id || null,
+    ...(p.costo !== undefined || p.costoEnvio !== undefined ? { costos: costosDeRegistro(p) } : {}),
     // Varios talles: un ítem de ML por talle. Solo se guarda cuando hay más de uno (los índices viejos no lo traen).
     ...(reg.ml?.items?.length > 1 ? { mlItems: reg.ml.items.filter(i => i?.id).map(i => ({ talle: i.talle ?? null, ...(i.color ? { color: i.color } : {}), id: i.id })) } : {})
   };

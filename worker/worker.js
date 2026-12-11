@@ -1116,6 +1116,9 @@ async function ventas(env, desdeCrudo) {
     const pubs = await registros.publicadas(env);
     const titulos = new Map((await registros.listar(env)).registros.map(r => [r.id, r.titulo]));
     porMl = indiceDeRegistros(pubs, titulos);
+    // Los costos, solo de lo que se vendió en esta página (KV: no se le pide nada más a MercadoLibre).
+    const vendidos = new Set(datos.results.flatMap(o => (o?.order_items || []).map(l => porMl.get(l?.item?.id)?.registroId)).filter(Boolean));
+    porMl = indiceDeRegistros(pubs, titulos, await registros.costosDe(env, vendidos));
   } catch { console.log('ventas: no se pudo leer el historial'); }
   const total = Number(datos.paging?.total);
   const hasta = desde + PAGINA_VENTAS;

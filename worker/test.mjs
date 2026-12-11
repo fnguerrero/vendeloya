@@ -3408,8 +3408,8 @@ await testA('/api/ventas: más nuevas primero, paginado, un solo pedido a ML por
     assert.equal(r.siguiente, 20);
     assert.deepEqual(r.ventas[0], { id: '2000000000001', conversacion: '2000000099999', fecha: '2026-11-27T10:00:00.000-03:00', estado: 'paid', pago: 'approved', envio: 'sin_entregar', total: 1000,
       comprador: 'Zulma Quiroga', link: 'https://www.mercadolibre.com.ar/ventas/2000000099999/detalle', productos: [
-        { mlId: 'MLA100000001', titulo: 'Remera', variante: 'Color: Rojo · Talle: M', cantidad: 3, precio: 500, registroId: null },
-        { mlId: 'MLA100000002', titulo: 'Zapatillas', variante: 'Talle: 40', cantidad: 1, precio: 900, registroId: 'registro-talles' }] });
+        { mlId: 'MLA100000001', titulo: 'Remera', variante: 'Color: Rojo · Talle: M', cantidad: 3, precio: 500, registroId: null, comision: null },
+        { mlId: 'MLA100000002', titulo: 'Zapatillas', variante: 'Talle: 40', cantidad: 1, precio: 900, registroId: 'registro-talles', comision: null, costo: 0, costoEnvio: 0, envioGratis: false }] });
     assert.equal(r.ventas[1].conversacion, '2000000000002', 'sin pack, la conversación es la venta');
     assert.equal(r.cache, 'no-store');
     const dos = await llamar('/api/ventas?desde=20');
@@ -3821,7 +3821,7 @@ test('ventas está cableado: index.html, app.js y sw.js', () => {
   assert.ok(usados.length >= 20);
   for (const id of [...usados, 'ventas-abrir']) assert.equal(html.split(`id="${id}"`).length, 2, `id ${id} una sola vez`);
   assert.ok(html.indexOf('src="ventas.js') > 0 && html.indexOf('src="ventas.js') < html.indexOf('src="app.js'));
-  assert.ok(sw.includes("'ventas.js?v=1'"));
+  assert.ok(sw.includes("'ventas.js?v=2'"));
   for (const [id, evento, fn] of [['ventas-mas', 'click', 'verMas'], ['ventas-volver', 'click', 'volver'], ['ventas-registro', 'click', 'verRegistro'], ['ventas-mensajes-actualizar', 'click', 'actualizarMensajes'],
     ['ventas-texto', 'input', 'escribir'], ['ventas-revisar', 'click', 'revisar'], ['ventas-editar', 'click', 'editar'], ['ventas-enviar', 'click', 'enviar'], ['ventas-cerrar', 'click', 'cerrar'], ['ventas', 'cancel', 'alCancelar']]) {
     assert.ok(fuenteApp.includes(`$('${id}').addEventListener('${evento}', ventasML.${fn});`), id);
@@ -6213,6 +6213,94 @@ test('cuadrar todas está cableado y solo corre si se toca: ni abrir fotos ni gu
   }
   assert.doesNotMatch(fuenteApp, /cuadrado\.(confirmar|abrir)\(/);
   assert.equal(fuenteApp.split('cuadrarFoto(').length, 2, 'solo la usa el diálogo');
+});
+
+/* ---------- ganancia por venta ---------- */
+
+await testA('/api/ventas: comisión (por unidad × cantidad) y costo y envío del registro, sin pedirle nada más a MercadoLibre', async () => {
+  const ordenes = [orden(1, { total_amount: 3000, order_items: [{ item: { id: 'MLA100000001', title: 'Mate' }, quantity: 3, unit_price: 1000, sale_fee: 130.5 }] }),
+    orden(2, { order_items: [{ item: { id: 'MLA100000002', title: 'Termo' }, quantity: 1, unit_price: 2000, sale_fee: 0 }] })];
+  await conVentas({ ordenes }, async ({ llamar, kv }) => {
+    await llamar('/api/registros/registro-mate', { publicacion: { titulo: 'Mate', precio: 1000, costo: 400, costoEnvio: 250, envio: 'me2', envioGratis: true }, estado: 'publicada', ml: { id: 'MLA100000001' } }, 'PUT');
+    await llamar('/api/registros/registro-termo', { publicacion: { titulo: 'Termo', precio: 2000, costo: 900, costoEnvio: 700, envio: 'retiro' }, estado: 'publicada', ml: { id: 'MLA100000002' } }, 'PUT');
+    const leidos = [];
+    const get = kv.get;
+    kv.get = function (k, t) { if (k.startsWith('reg:')) leidos.push(k); return get.call(this, k, t); };
+    let r = await llamar('/api/ventas');
+    assert.deepEqual(r.pedidos, ['GET /orders/search?seller=1&sort=date_desc&offset=0&limit=20']);
+    const linea = i => { const { comision, costo, costoEnvio, envioGratis } = r.ventas[i].productos[0]; return [comision, costo, costoEnvio, envioGratis]; };
+    assert.deepEqual([linea(0), linea(1)], [[391.5, 400, 250, true], [0, 900, 0, false]], 'con retiro no hay envío que pagar');
+    assert.deepEqual(leidos, [], 'salen del índice, sin abrir los registros');
+
+    // un historial de antes (sin los costos en el índice): se leen una vez y quedan anotados
+    await kv.put('regs', JSON.stringify(leerKV(kv, 'regs').map(({ costos, ...viejo }) => viejo)));
+    r = await llamar('/api/ventas');
+    assert.deepEqual(linea(0), [391.5, 400, 250, true]);
+    assert.deepEqual(leidos.sort(), ['reg:registro-mate', 'reg:registro-termo']);
+    leidos.length = 0;
+    r = await llamar('/api/ventas');
+    assert.deepEqual([linea(1), leidos], [[0, 900, 0, false], []]);
+    assert.equal(leerKV(kv, 'regs').length, 2);
+    sinSecretos(todoElKV(kv), 'el KV');
+  });
+});
+
+const lineaG = (extra = {}) => ({ titulo: 'Cosa', cantidad: 1, precio: 1000, registroId: 'r1', comision: 130, costo: 400, costoEnvio: 0, envioGratis: false, ...extra });
+const vendida = (productos, extra = {}) => ({ id: '1', estado: 'paid', pago: 'approved', envio: 'shipped', total: 1000, productos, ...extra });
+
+test('ganancia: total − comisión − costo × cantidad − envío; las canceladas y devueltas no suman', () => {
+  const g = VentasML.gananciaDeVenta;
+  assert.deepEqual(g(vendida([lineaG()])), { estado: 'ok', total: 1000, comision: 130, costo: 400, envio: 0, ganancia: 470 });
+  assert.equal(g(vendida([lineaG({ cantidad: 2, comision: 260 })], { total: 2000 })).ganancia, 940);
+  assert.equal(g(vendida([lineaG({ cantidad: 3, costoEnvio: 200 })], { total: 3000 })).envio, 200, 'el envío va una vez, no por unidad');
+  assert.equal(g(vendida([lineaG({ costoEnvio: 200 })], { envio: 'no_shipping' })).ganancia, 470, 'sin envío no se descuenta');
+  const perdida = g(vendida([lineaG({ costo: 1200 })]));
+  assert.deepEqual([perdida.ganancia, VentasML.textoDeGanancia(perdida, n => `$${n}`)], [-330, 'Perdés $330']);
+  assert.equal(g(vendida([lineaG({ comision: 0 })])).ganancia, 600, 'comisión cero informada es cero');
+  assert.deepEqual(g(vendida([lineaG()], { estado: 'cancelled' })), { estado: 'no-suma', motivo: 'Venta cancelada' });
+  for (const pago of ['refunded', 'charged_back', 'cancelled', 'rejected']) assert.equal(g(vendida([lineaG()], { pago })).estado, 'no-suma', pago);
+});
+
+test('ganancia: un dato que falta no se toma como cero y se dice cuál', () => {
+  const faltan = (p, extra) => VentasML.gananciaDeVenta(vendida([lineaG(p)], extra)).faltan;
+  assert.deepEqual(faltan({ comision: null }), ['la comisión de MercadoLibre']);
+  assert.deepEqual(faltan({ comision: undefined }), ['la comisión de MercadoLibre']);
+  assert.deepEqual(faltan({ costo: 0 }), ['el costo del producto']);
+  assert.deepEqual(faltan({ costo: undefined, registroId: null }), ['el producto en la app (no es de un registro)']);
+  assert.deepEqual(faltan({ envioGratis: true }), ['el costo del envío que pagás vos']);
+  assert.deepEqual(faltan({}, { total: null }), ['el total de la venta']);
+  const dos = VentasML.gananciaDeVenta(vendida([lineaG(), lineaG({ costo: 0, comision: null })]));
+  assert.equal(VentasML.textoDeGanancia(dos, String), 'Sin calcular: falta la comisión de MercadoLibre y el costo del producto.');
+});
+
+await testA('ventas (diálogo): cada venta dice cuánto queda o qué falta, y arriba el total de lo listado', async () => {
+  const lista = [ventaF('1', { total: 1000, productos: [lineaG()] }), ventaF('2', { total: 500, productos: [lineaG({ costo: 0 })] }), ventaF('3', { estado: 'cancelled', productos: [lineaG()] })];
+  const m = montarVentas(ruta => (ruta === '/api/ventas?desde=0' ? { ventas: lista, siguiente: 20 }
+    : ruta === '/api/ventas?desde=20' ? { ventas: [ventaF('4', { total: 2000, productos: [lineaG({ costo: 100, comision: 200 })] })], siguiente: null } : charlaF()));
+  await m.d.abrir();
+  const lineaDe = i => m.botones()[i].hijos.at(-1);
+  assert.deepEqual([lineaDe(0).textContent, lineaDe(0).className], ['Te quedan $470', 'venta-ganancia mas']);
+  assert.deepEqual([lineaDe(1).textContent, lineaDe(1).className], ['Sin calcular: falta el costo del producto.', 'venta-ganancia']);
+  assert.equal(lineaDe(2).textContent, 'Venta cancelada: no suma.');
+  const totales = () => m.$('ventas-totales').hijos.map(h => h.textContent);
+  assert.deepEqual(totales().slice(0, 2), ['Te quedan $470 de $1000 vendidos', '1 venta calculada de 3 listadas · 1 sin calcular (en cada una dice qué falta) · 1 cancelada o devuelta no suma']);
+  await m.d.verMas();
+  assert.equal(totales()[0], 'Te quedan $2170 de $3000 vendidos');
+  await m.botones()[0].onclick();
+  assert.deepEqual(m.$('ventas-venta').hijos.slice(-2).map(h => h.textContent), ['Te quedan $470', 'Total $1000 − comisión $130 − costo $400']);
+
+  const ninguna = montarVentas(() => ({ ventas: [ventaF('1')], siguiente: null }));
+  await ninguna.d.abrir();
+  assert.match(ninguna.$('ventas-totales').hijos[0].textContent, /todavía no se puede calcular ninguna/);
+  const vacio = montarVentas(() => ({ ventas: [], siguiente: null }));
+  await vacio.d.abrir();
+  assert.equal(vacio.$('ventas-totales').hidden, true);
+});
+
+await testA('ganancia en el demo: hay calculadas, una sin calcular y una cancelada', async () => {
+  const demo = VentasML.crearDemo({ registros: () => ['registro-demo'] });
+  const a = await demo('/api/ventas?desde=0'), b = await demo('/api/ventas?desde=20');
+  assert.deepEqual([...a.ventas, ...b.ventas].map(v => VentasML.gananciaDeVenta(v).estado), ['ok', 'ok', 'falta', 'no-suma']);
 });
 
 console.log(`\n${n} tests en verde`);

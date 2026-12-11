@@ -39,7 +39,7 @@ Cada análisis es un registro guardado en el KV del Worker (`reg:<id>`, con foto
 
 ### Ventas y mensajes
 
-El botón **Ventas y mensajes** de «Tus publicaciones» lista las ventas de la cuenta y, al tocar una, sus mensajes de post-venta (mirarlos no los marca como leídos). Un mensaje sale solo después de ver el texto y tocar **Sí, enviar**; nunca se reintenta solo. Los datos de quien compra no se guardan en el KV, en el navegador ni en los logs, y no se muestran teléfono, documento ni dirección.
+El botón **Ventas y mensajes** de «Tus publicaciones» lista las ventas de la cuenta y, al tocar una, sus mensajes de post-venta (mirarlos no los marca como leídos). Cada venta dice cuánto queda (total − comisión de MercadoLibre − costo × cantidad − envío a tu cargo, con lo cargado en «Costos y ganancia»); si falta un dato dice cuál y no entra en el total. Necesita el Worker desplegado con esta versión. Un mensaje sale solo después de ver el texto y tocar **Sí, enviar**; nunca se reintenta solo. Los datos de quien compra no se guardan en el KV, en el navegador ni en los logs, y no se muestran teléfono, documento ni dirección.
 
 ### Aviso de preguntas nuevas
 

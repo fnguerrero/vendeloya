@@ -48,6 +48,7 @@ La doc bloquea fetchers con 403; se baja con `curl -A "Mozilla/5.0 ..."`.
 ## Ventas y mensajes de post-venta
 **Sin validar contra la cuenta real ni releer la documentación**: solo ML simulado en `worker/test.mjs`. Lo que se da por cierto:
 - `GET /orders/search?seller={id}&sort=date_desc&offset=&limit=20` devuelve `{ results: [orden], paging: { total } }`; cada orden trae `id`, `pack_id`, `date_created`, `status`, `total_amount`, `tags`, `payments[].status`, `shipping.id` (el estado del envío solo si viene; si no, las etiquetas `delivered`, `not_delivered`, `no_shipping`), `order_items[].item` con `variation_attributes`, y `buyer` (`id`, `nickname`, a veces nombre y apellido).
+- Comisión de la venta: `order_items[].sale_fee`, tomada **por unidad** (se multiplica por `quantity`). La documentación no lo aclara: falta confirmarlo con una venta real de 2 o más unidades.
 - `GET /messages/packs/{pack_id u order_id}/sellers/{id}?tag=post_sale&mark_as_read=false&limit=50&offset=` devuelve `{ messages, paging, conversation_status: { status, substatus } }`; cada mensaje con `from.user_id`, `text`, `message_date.created`, `message_attachments`, `message_moderation.status`.
 - Enviar: `POST /messages/packs/{pack}/sellers/{id}?tag=post_sale` con `{ from: { user_id }, to: { user_id }, text }`; hasta 350 caracteres.
 - El link a la venta es `https://www.mercadolibre.com.ar/ventas/{pack_id u order_id}/detalle`.

@@ -23,6 +23,8 @@
     const existentes = new Set(idsExistentes || []);
     const vistos = new Set();
     const plan = { ok: true, ...vacio };
+    // Las respuestas guardadas vienen aparte; un respaldo anterior no las trae.
+    if (Array.isArray(archivo.respuestas)) plan.respuestas = archivo.respuestas.filter(t => typeof t === 'string');
     archivo.registros.forEach((r, i) => {
       const n = i + 1;
       if (!r || typeof r !== 'object' || Array.isArray(r)) { plan.invalidos.push({ n, motivo: 'no es un registro' }); return; }
@@ -40,11 +42,12 @@
   }
 
   /** Frase para el aviso en pantalla. */
-  function resumenImportacion(plan, hechos) {
+  function resumenImportacion(plan, hechos, respuestas = 0) {
     const plural = (k, a, b) => `${k} ${k === 1 ? a : b}`;
     const partes = [`${plural(hechos, 'registro cargado', 'registros cargados')}`];
     if (plan.yaExistian.length) partes.push(`${plural(plan.yaExistian.length, 'ya estaba', 'ya estaban')} (no se pisan)`);
     if (plan.invalidos.length) partes.push(`${plural(plan.invalidos.length, 'inválido descartado', 'inválidos descartados')}`);
+    if (respuestas) partes.push(plural(respuestas, 'respuesta guardada sumada', 'respuestas guardadas sumadas'));
     return partes.join(' · ');
   }
 

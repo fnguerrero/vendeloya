@@ -13,6 +13,7 @@ wrangler-app.toml, .assetsignore deploy de la app y lo que NO se publica
 sw.js, manifest.webmanifest      instalable desde Chrome Android
 importar.js                      diálogo «Importar de MercadoLibre»
 ventas.js                        diálogo «Ventas»: ventas y mensajes de post-venta (y sus datos del demo)
+respuestas.js                    respuestas guardadas: frases propias para preguntas y post-venta (en el dispositivo)
 worker/worker.js                 backend en Cloudflare Workers: OAuth, MercadoLibre y rutas
 worker/registros.js              historial y borradores en el KV (reg:<id> + índice regs)
 worker/importacion.js            publicaciones que ya están en ML → registros del historial

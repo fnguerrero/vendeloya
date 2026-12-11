@@ -5844,7 +5844,7 @@ function montarPreguntas({ api = async () => ({ ok: true }) } = {}) {
   const toasts = [];
   let dibujar;
   const panel = { preguntaRespondida: q => { pub.preguntas = pub.preguntas.filter(x => x.id !== q.id); dibujar(); } };
-  const deps = { $, pub, api, panel, document: { createElement: nuevo }, toast: t => toasts.push(t), fecha: () => '' };
+  const deps = { $, pub, api, panel, document: { createElement: nuevo }, toast: t => toasts.push(t), fecha: () => '', respuestas: { barra: () => nuevo('details') } };
   dibujar = new Function(...Object.keys(deps), `${/^function dibujarPreguntas\([\s\S]*?^\}/m.exec(fuenteApp)[0]}\nreturn dibujarPreguntas;`)(...Object.values(deps));
   dibujar();
   const fila = i => {
@@ -5928,6 +5928,150 @@ await testA('preguntas: lo que se mandó sin esperar la sugerencia no se cambia 
   espera.borrador.si({ texto: 'Sí, sigue disponible' });
   await pedido;
   assert.deepEqual([m.toasts.length, ta.value], [1, 'Otra cosa']);
+});
+
+/* ---------- respuestas guardadas: el código REAL de respuestas.js ---------- */
+
+const RespuestasVY = createRequire(import.meta.url)('../respuestas.js');
+
+/** El módulo real con un DOM mínimo y el almacén en memoria (`roto`: no deja escribir). */
+function montarRespuestas({ guardadas, roto = false } = {}) {
+  const els = new Map();
+  const crear = tag => ({ tag, hijos: [], textContent: '', value: '', className: '', hidden: false, disabled: false, setAttribute() {}, focus() { this.foco = true; },
+    replaceChildren(...h) { this.hijos = h; }, append(...h) { this.hijos.push(...h); } });
+  const $ = id => { if (!els.has(id)) els.set(id, Object.assign(crear('x'), { abierto: false, showModal() { this.abierto = true; }, close() { this.abierto = false; } })); return els.get(id); };
+  let dato = guardadas === undefined ? null : JSON.stringify(guardadas);
+  const d = RespuestasVY.crearRespuestas({ $, crear, almacen: { leer: () => dato, escribir: v => { if (roto) throw new Error('lleno'); dato = v; } } });
+  const escribir = t => { $('frases-texto').value = t; d.escribir(); };
+  const nueva = t => { escribir(t); d.guardar(); };
+  const enLista = () => $('frases-lista').hijos.map(li => li.hijos[0].textContent);
+  const barra = (campo, opciones) => {
+    const caja = d.barra(campo, opciones);
+    const [, chips, aviso, editar] = caja.hijos;
+    return { caja, chips: () => chips.hijos, aviso, editar };
+  };
+  return { d, $, crear, escribir, nueva, enLista, barra, guardado: () => JSON.parse(dato) };
+}
+
+await testA('respuestas guardadas: crear, editar, borrar y deshacer; sin vacías ni repetidas', async () => {
+  const m = montarRespuestas();
+  m.d.abrir();
+  assert.deepEqual([m.$('frases').abierto, m.$('frases-vacio').hidden, m.d.textos()], [true, false, []]);
+  m.nueva('  Hola.\r\nSí, está disponible.  ');
+  m.nueva('Retiro por Caseros.');
+  assert.deepEqual(m.guardado(), ['Hola.\nSí, está disponible.', 'Retiro por Caseros.']);
+  assert.deepEqual([m.$('frases-texto').value, m.$('frases-vacio').hidden], ['', true]);
+  m.nueva('Retiro por Caseros.');
+  assert.match(m.$('frases-error').textContent, /Ya tenés esa respuesta/);
+  assert.equal(m.$('frases-texto').value, 'Retiro por Caseros.', 'lo escrito queda');
+  m.nueva('   ');
+  assert.match(m.$('frases-error').textContent, /Escribí la respuesta/);
+  m.nueva('x'.repeat(2001));
+  assert.match(m.$('frases-error').textContent, /muy larga/);
+  assert.equal(m.guardado().length, 2);
+
+  m.escribir('');
+  m.d.editar('Retiro por Caseros.');
+  assert.deepEqual([m.$('frases-texto').value, m.$('frases-guardar').textContent, m.$('frases-cancelar').hidden], ['Retiro por Caseros.', 'Guardar cambios', false]);
+  m.nueva('Retiro por Caseros, de 18 a 20.');
+  assert.deepEqual(m.enLista(), ['Hola.\nSí, está disponible.', 'Retiro por Caseros, de 18 a 20.'], 'cambia en su lugar');
+
+  m.d.borrar('Hola.\nSí, está disponible.');
+  assert.deepEqual([m.enLista(), m.$('frases-deshacer').hidden], [['Retiro por Caseros, de 18 a 20.'], false]);
+  m.d.deshacer();
+  assert.deepEqual([m.enLista(), m.$('frases-deshacer').hidden], [['Hola.\nSí, está disponible.', 'Retiro por Caseros, de 18 a 20.'], true], 'vuelve a su lugar');
+});
+
+await testA('respuestas guardadas: lo que se está escribiendo no se pisa al editar otra, al borrar ni al reabrir; si no se puede guardar, queda en el cuadro', async () => {
+  const m = montarRespuestas({ guardadas: ['Una', 'Dos'] });
+  m.d.abrir();
+  m.escribir('a medio escribir');
+  m.d.editar('Una');
+  assert.equal(m.$('frases-texto').value, 'a medio escribir');
+  assert.match(m.$('frases-error').textContent, /Primero guardá/);
+  m.d.cerrar();
+  m.d.abrir();
+  assert.equal(m.$('frases-texto').value, 'a medio escribir');
+  m.escribir('');
+  m.d.editar('Una');
+  m.escribir('Una cambiada');
+  m.d.borrar('Una');
+  assert.equal(m.$('frases-texto').value, 'Una cambiada', 'lo escrito sigue, como una nueva');
+  m.d.guardar();
+  assert.deepEqual(m.guardado(), ['Dos', 'Una cambiada']);
+
+  const roto = montarRespuestas({ roto: true });
+  roto.nueva('No entra en el disco');
+  assert.match(roto.$('frases-error').textContent, /No se pudo guardar/);
+  assert.equal(roto.$('frases-texto').value, 'No entra en el disco');
+});
+
+await testA('respuestas guardadas: un toque la suma al cuadro sin pisar lo escrito ni enviar; si no entra, no se toca', async () => {
+  const m = montarRespuestas({ guardadas: ['Sí, disponible.', 'x'.repeat(340)] });
+  let avisados = 0;
+  const campo = m.crear('textarea');
+  const b = m.barra(campo, { max: 350, alInsertar: () => avisados++ });
+  assert.deepEqual(b.chips().map(c => c.textContent.slice(0, 15)), ['Sí, disponible.', 'x'.repeat(15)]);
+  b.chips()[0].onclick();
+  assert.deepEqual([campo.value, avisados, campo.foco, b.caja.open], ['Sí, disponible.', 1, true, false]);
+  campo.value = 'Hola, ¿cómo va?  \n';
+  b.chips()[0].onclick();
+  assert.equal(campo.value, 'Hola, ¿cómo va?\nSí, disponible.');
+  const antes = campo.value;
+  b.chips()[1].onclick();
+  assert.deepEqual([campo.value, avisados], [antes, 2], 'no entra: ni se recorta ni se pisa');
+  assert.match(b.aviso.textContent, /No entra.*350.*sobrarían 22/);
+  campo.disabled = true;
+  campo.value = '';
+  b.chips()[0].onclick();
+  assert.deepEqual([campo.value, avisados], ['', 2], 'enviando: no se toca');
+  assert.deepEqual(RespuestasVY.insertar('abc', 'de', 6), { ok: true, texto: 'abc\nde' }, 'justo en el límite entra');
+  assert.equal(RespuestasVY.insertar('abc', 'def', 6).ok, false);
+});
+
+await testA('respuestas guardadas: los botones de cada cuadro se actualizan al cambiar la lista; sin ninguna, lo dice y deja crearlas', async () => {
+  const m = montarRespuestas();
+  const b = m.barra(m.crear('textarea'), {});
+  assert.deepEqual([b.chips().length, b.aviso.textContent], [0, 'Todavía no guardaste ninguna.']);
+  b.editar.onclick();
+  assert.equal(m.$('frases').abierto, true);
+  m.nueva('Gracias por la compra.');
+  assert.deepEqual([b.chips().map(c => c.textContent), b.aviso.textContent], [['Gracias por la compra.'], '']);
+  m.d.borrar('Gracias por la compra.');
+  assert.equal(b.chips().length, 0);
+});
+
+await testA('respuestas guardadas: no entran datos solos, y van en el respaldo sin romper los de antes', async () => {
+  const viejo = { app: 'VendeloYa', registros: [] };
+  assert.equal('respuestas' in planImportacion(viejo, []), false);
+  assert.equal(resumenImportacion(planImportacion(viejo, []), 0), '0 registros cargados');
+  const plan = planImportacion({ ...viejo, respuestas: ['Ya está', 'Nueva', 7, '', 'Nueva', 'y'.repeat(2001)] }, []);
+  const m = montarRespuestas({ guardadas: ['Ya está'] });
+  assert.equal(m.d.sumar(plan.respuestas), 1);
+  assert.deepEqual(m.guardado(), ['Ya está', 'Nueva']);
+  assert.equal(m.d.sumar(undefined), 0);
+  assert.equal(resumenImportacion(plan, 0, 1), '0 registros cargados · 1 respuesta guardada sumada');
+  assert.match(fuenteApp, /respuestas: respuestas\.textos\(\) \}/);
+  assert.match(fuenteApp, /resumenImportacion\(plan, hechos, respuestas\.sumar\(plan\.respuestas\)\)/);
+  const lleno = montarRespuestas({ guardadas: Array.from({ length: 30 }, (_, i) => `f${i}`) });
+  lleno.nueva('una más');
+  assert.match(lleno.$('frases-error').textContent, /hasta 30/);
+  // solo se guarda desde su diálogo: ni ventas.js ni el panel ni las preguntas tocan la lista
+  const fuente = readFileSync(new URL('../respuestas.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(fuente, /\bdocument\b|\bfetch\(|api\(/);
+  assert.doesNotMatch(fuenteApp, /respuestas\.guardar\((?!\))/);
+});
+
+await testA('respuestas guardadas: la de post-venta queda como borrador de esa venta y no envía nada', async () => {
+  const m = await abierta();
+  const r = montarRespuestas({ guardadas: ['Mañana de 10 a 18.'] });
+  const b = r.barra(m.$('ventas-texto'), { max: VentasML.MAX_MENSAJE, alInsertar: m.d.escribir });
+  b.chips()[0].onclick();
+  assert.deepEqual([m.$('ventas-contador').textContent, m.$('ventas-revisar').disabled, m.posts().length], ['18 / 350', false, 0]);
+  m.d.volver();
+  await m.botones()[0].onclick();
+  assert.equal(m.$('ventas-texto').value, 'Mañana de 10 a 18.');
+  assert.match(fuenteApp, /\$\('ventas-frases'\)\.replaceChildren\(respuestas\.barra\(\$\('ventas-texto'\), \{ max: VentasML\.MAX_MENSAJE, alInsertar: ventasML\.escribir \}\)\);/);
 });
 
 console.log(`\n${n} tests en verde`);

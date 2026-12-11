@@ -234,6 +234,23 @@ details.tarjeta summary { cursor: pointer; font-weight: 700; }
 .parecidos li a:hover { color: var(--azul); }
 .parecidos li strong { flex: none; }
 
+/* Respuestas guardadas: los botones debajo de un cuadro de texto y su diálogo */
+.frases { margin-top: 6px; }
+.frases summary { cursor: pointer; color: var(--azul); font-weight: 600; font-size: .9rem; }
+.frases-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.frases-chips:empty { display: none; }
+.filtro.frase { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.frases .ayuda { margin: 6px 0 0; }
+.frases .ayuda:empty { display: none; }
+dialog.frases-dialogo { width: min(480px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; }
+dialog.frases-dialogo .titulo-seccion h2 { margin: 0; font-size: 1.05rem; }
+.lista-frases { list-style: none; margin: 0; padding: 0; }
+.lista-frases li { border-top: 1px solid var(--borde); padding: 8px 0; }
+.lista-frases p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.frases-acciones { display: flex; gap: 16px; }
+.enlace.peligro-chico { color: var(--error); }
+#frases-contador { margin: 4px 0 0; text-align: right; }
+
 /* Panel de una publicación: precio, estado y preguntas */
 dialog.pub { width: min(520px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; }
 dialog.pub .titulo-seccion h2 { margin: 0; font-size: 1.05rem; }

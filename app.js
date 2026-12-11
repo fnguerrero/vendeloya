@@ -198,7 +198,7 @@ async function armarRespaldo() {
   for (const r of registros) {
     try { completos.push(await api(`/api/registros/${r.id}`)); } catch { completos.push(r); }
   }
-  return { app: 'VendeloYa', exportado: new Date().toISOString(), registros: completos };
+  return { app: 'VendeloYa', exportado: new Date().toISOString(), registros: completos, respuestas: respuestas.textos() };
 }
 $('exportar-historial').addEventListener('click', async () => {
   const b = $('exportar-historial');
@@ -240,7 +240,7 @@ $('importar-archivo').addEventListener('change', async ev => {
       await api(`/api/registros/${r.id}`, r.cambios, 'PUT');
       hechos++;
     }
-    toast(window.Respaldo.resumenImportacion(plan, hechos));
+    toast(window.Respaldo.resumenImportacion(plan, hechos, respuestas.sumar(plan.respuestas)));
     if (hechos) cargarHistorial({ forzar: true });
   } catch (e) {
     toast(`No se pudo cargar el respaldo: ${e.message}`);
@@ -2348,6 +2348,25 @@ $('listo-historial').addEventListener('click', () => {
   $('historial').scrollIntoView({ behavior: 'smooth', block: 'start' });
 });
 
+/* ---------- respuestas guardadas (la lógica está en respuestas.js) ---------- */
+
+// En el demo van aparte (y se van con la pestaña): no se mezclan con las propias.
+const respuestas = RespuestasVY.crearRespuestas({
+  $, crear: etiqueta => document.createElement(etiqueta),
+  almacen: {
+    leer: () => (DEMO ? sessionStorage : localStorage).getItem(DEMO ? 'vendeloya.demo.respuestas' : 'vendeloya.respuestas'),
+    escribir: v => (DEMO ? sessionStorage : localStorage).setItem(DEMO ? 'vendeloya.demo.respuestas' : 'vendeloya.respuestas', v)
+  }
+});
+$('abrir-frases').addEventListener('click', respuestas.abrir);
+$('frases-cerrar').addEventListener('click', respuestas.cerrar);
+$('frases-texto').addEventListener('input', respuestas.escribir);
+$('frases-guardar').addEventListener('click', respuestas.guardar);
+$('frases-cancelar').addEventListener('click', respuestas.cancelar);
+$('frases-deshacer-si').addEventListener('click', respuestas.deshacer);
+// En post-venta entran 350; al sumar la frase queda como borrador de esa venta, igual que lo tipeado.
+$('ventas-frases').replaceChildren(respuestas.barra($('ventas-texto'), { max: VentasML.MAX_MENSAJE, alInsertar: ventasML.escribir }));
+
 /* ---------- una publicación: precio, estado y preguntas ---------- */
 
 // El estado del panel de una publicación; la lógica (abrir, cambiar, a qué talles va) está en panel.js.
@@ -2423,7 +2442,7 @@ function dibujarPreguntas() {
       }
     };
     fila.append(sugerir, enviar);
-    li.append(texto, cuando, ta, fila);
+    li.append(texto, cuando, ta, fila, respuestas.barra(ta, { max: 2000 }));   // 2000: lo que entra en una respuesta
     return li;
   }));
 }

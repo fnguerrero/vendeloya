@@ -2494,10 +2494,13 @@ function dibujarPreguntas() {
 $('pub-cerrar').addEventListener('click', () => $('pub').close());
 $('pub-costos-guardar').addEventListener('click', panel.guardarCostos);
 
+/* En las confirmaciones, «Talle 40 · Rojo»: un número suelto al lado de un precio no se entiende. */
+const nombreDeTalle = v => [v.talle ? `Talle ${v.talle}` : '', v.color || ''].filter(Boolean).join(' · ');
+
 /* Precio y stock talle por talle (la lógica está en por-talle.js). */
 const porTalle = PorTalle.crearPorTalle({
   $, crear: etiqueta => document.createElement(etiqueta), api: (...a) => api(...a), toast, pesos, miles, pub, ESTADOS, historialVista,
-  items: () => panel.itemsDelPanel(), rotuloDe: v => rotuloDe(v), repintarPanel: () => panel.pintar(),
+  items: () => panel.itemsDelPanel(), rotuloDe: nombreDeTalle, repintarPanel: () => panel.pintar(),
   alCambiar: (registroId, cambiados) => {
     const seg = historialVista.seguimiento[registroId];
     if (seg?.talles) {
@@ -2529,7 +2532,7 @@ const itemsDeLaPublicacion = () => {
 };
 const fotosPublicadas = FotosPublicadas.crearFotosPublicadas({
   $, crear: etiqueta => document.createElement(etiqueta), api: (...a) => api(...a), toast, pub,
-  items: itemsDeLaPublicacion, alcancePanel: () => $('pub-alcance').value, rotuloDe: v => rotuloDe(v),
+  items: itemsDeLaPublicacion, alcancePanel: () => $('pub-alcance').value, rotuloDe: nombreDeTalle,
   opcion: (texto, valor) => new Option(texto, valor), escalar, bajarFoto,
   urlDe: a => URL.createObjectURL(a), soltarUrl: u => URL.revokeObjectURL(u),
   abrirEditor: (...a) => abrirEditor(...a), aplicarEnCadaItem, textoResultado,

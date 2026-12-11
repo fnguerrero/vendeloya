@@ -87,7 +87,7 @@
     if (g.estado === 'falta') return `Sin calcular: falta ${enLista(g.faltan)}.`;
     return g.ganancia < 0 ? `Perdés ${pesos(-g.ganancia)}` : `Te quedan ${pesos(g.ganancia)}`;
   }
-  const claseDeGanancia = g => `venta-ganancia${g.estado === 'ok' ? (g.ganancia < 0 ? ' menos' : ' mas') : ''}`;
+  const claseDeGanancia = g => `venta-ganancia${g.estado === 'ok' ? (g.ganancia < 0 ? ' pierde' : ' gana') : ''}`;
 
   /** Lo listado, sumado. Las que no se pudieron calcular se cuentan aparte: no entran como cero. */
   function totalesDeVentas(ventas) {

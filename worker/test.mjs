@@ -3821,7 +3821,7 @@ test('ventas está cableado: index.html, app.js y sw.js', () => {
   assert.ok(usados.length >= 20);
   for (const id of [...usados, 'ventas-abrir']) assert.equal(html.split(`id="${id}"`).length, 2, `id ${id} una sola vez`);
   assert.ok(html.indexOf('src="ventas.js') > 0 && html.indexOf('src="ventas.js') < html.indexOf('src="app.js'));
-  assert.ok(sw.includes("'ventas.js?v=2'"));
+  assert.ok(sw.includes("'ventas.js?v=3'"));
   for (const [id, evento, fn] of [['ventas-mas', 'click', 'verMas'], ['ventas-volver', 'click', 'volver'], ['ventas-registro', 'click', 'verRegistro'], ['ventas-mensajes-actualizar', 'click', 'actualizarMensajes'],
     ['ventas-texto', 'input', 'escribir'], ['ventas-revisar', 'click', 'revisar'], ['ventas-editar', 'click', 'editar'], ['ventas-enviar', 'click', 'enviar'], ['ventas-cerrar', 'click', 'cerrar'], ['ventas', 'cancel', 'alCancelar']]) {
     assert.ok(fuenteApp.includes(`$('${id}').addEventListener('${evento}', ventasML.${fn});`), id);
@@ -6279,7 +6279,9 @@ await testA('ventas (diálogo): cada venta dice cuánto queda o qué falta, y ar
     : ruta === '/api/ventas?desde=20' ? { ventas: [ventaF('4', { total: 2000, productos: [lineaG({ costo: 100, comision: 200 })] })], siguiente: null } : charlaF()));
   await m.d.abrir();
   const lineaDe = i => m.botones()[i].hijos.at(-1);
-  assert.deepEqual([lineaDe(0).textContent, lineaDe(0).className], ['Te quedan $470', 'venta-ganancia mas']);
+  assert.deepEqual([lineaDe(0).textContent, lineaDe(0).className], ['Te quedan $470', 'venta-ganancia gana']);
+  const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
+  for (const clase of lineaDe(0).className.split(' ')) assert.doesNotMatch(css, new RegExp(`^\\.${clase} \\{`, 'm'), `la clase «${clase}» no pisa un estilo general`);
   assert.deepEqual([lineaDe(1).textContent, lineaDe(1).className], ['Sin calcular: falta el costo del producto.', 'venta-ganancia']);
   assert.equal(lineaDe(2).textContent, 'Venta cancelada: no suma.');
   const totales = () => m.$('ventas-totales').hijos.map(h => h.textContent);

@@ -324,8 +324,8 @@ dialog.ventas h3 { margin: 16px 0 6px; font-size: 1rem; }
 #ventas-estado:empty, #ventas-mensajes-estado:empty { display: none; }
 /* Cuánto queda de cada venta y de lo listado */
 .venta .venta-ganancia, .venta-ficha .venta-ganancia { font-weight: 700; color: var(--suave); }
-.venta .venta-ganancia.mas, .venta-ficha .venta-ganancia.mas { color: var(--ok); }
-.venta .venta-ganancia.menos, .venta-ficha .venta-ganancia.menos { color: var(--error); }
+.venta .venta-ganancia.gana, .venta-ficha .venta-ganancia.gana { color: var(--ok); }
+.venta .venta-ganancia.pierde, .venta-ficha .venta-ganancia.pierde { color: var(--error); }
 .ventas-totales { margin: 0 0 12px; padding: 10px 12px; border-radius: var(--radio); background: var(--fondo); }
 .ventas-totales small { color: var(--suave); }
 .preguntas { list-style: none; margin: 0; padding: 0; }

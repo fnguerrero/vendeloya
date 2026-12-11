@@ -6635,4 +6635,304 @@ await testA('ventas: abrir desde un aviso busca la compra, la abre sin enviar na
   assert.equal(no.llamadas.length, 2);
 });
 
+/* ---------- cambiar las fotos de una publicación ya publicada ---------- */
+
+const FotosPublicadas = createRequire(import.meta.url)('../fotos-pub.js');
+
+/** El Worker real contra un ML de mentira que anota método, ruta y cuerpo de cada pedido. */
+async function conWorkerML(responder, fn) {
+  const { default: worker } = await import('./worker.js');
+  const kv = fakeKV(), pedidos = [], original = globalThis.fetch, log = console.log;
+  globalThis.fetch = async (url, init = {}) => {
+    const u = new URL(String(url));
+    const cuerpo = typeof init.body === 'string' ? JSON.parse(init.body) : init.body;
+    pedidos.push({ metodo: init.method || 'GET', ruta: u.pathname + u.search, cuerpo });
+    const r = responder(u, init, cuerpo) || { status: 404, cuerpo: { message: 'no simulada' } };
+    return new Response(JSON.stringify(r.cuerpo), { status: r.status });
+  };
+  console.log = () => {};
+  try {
+    await kv.put('ml:tokens', JSON.stringify({ access_token: 't', refresh_token: 'r', user_id: 1, vence: Date.now() + 3600e3 }));
+    const llamar = async (ruta, cuerpo, metodo) => {
+      const r = await worker.fetch(new Request(`https://w.test${ruta}`, { method: metodo || (cuerpo ? 'POST' : 'GET'), body: cuerpo ? JSON.stringify(cuerpo) : undefined,
+        headers: { origin: 'http://localhost:5610', 'x-clave': 'secreto', 'content-type': 'application/json' } }), { KV: kv, APP_SECRET: 'secreto' });
+      return { status: r.status, ...(await r.json()) };
+    };
+    await fn({ llamar, pedidos, kv });
+  } finally { globalThis.fetch = original; console.log = log; }
+}
+
+await testA('Worker (fotos): leer no escribe; subir no toca publicaciones; el PUT lleva la lista entera y nunca vacía', async () => {
+  const foto = id => ({ id, url: `http://x/${id}.jpg`, secure_url: `https://x/${id}.jpg` });
+  await conWorkerML(u => {
+    if (u.pathname === '/items') return { status: 200, cuerpo: u.searchParams.get('ids').split(',').map(id => ({ code: 200, body: { id, category_id: 'MLA5232', pictures: [foto(`f-${id}`)] } })) };
+    if (u.pathname === '/categories/MLA5232') return { status: 200, cuerpo: { settings: { max_pictures_per_item: 12 } } };
+    if (u.pathname === '/pictures/items/upload') return { status: 201, cuerpo: { id: 'nueva-1' } };
+    if (u.pathname.startsWith('/items/')) return { status: 200, cuerpo: { status: 'active' } };
+  }, async ({ llamar, pedidos }) => {
+    let r = await llamar('/api/fotos?ids=MLA100000001,MLA100000002');
+    assert.deepEqual([r.max, r.items.MLA100000002], [12, [{ id: 'f-MLA100000002', url: 'https://x/f-MLA100000002.jpg' }]]);
+    assert.ok(pedidos.every(p => p.metodo === 'GET'));
+    for (const malo of ['', 'x', 'MLA100000001,otra', Array.from({ length: 41 }, (_, i) => `MLA${100000000 + i}`).join(',')]) {
+      assert.equal((await llamar(`/api/fotos?ids=${malo}`)).status, 400, malo.slice(0, 30));
+    }
+    pedidos.length = 0;
+    r = await llamar('/api/fotos/subir', { dataUrl: 'data:image/jpeg;base64,AAAA' });
+    assert.equal(r.id, 'nueva-1');
+    assert.deepEqual(pedidos.map(p => `${p.metodo} ${p.ruta}`), ['POST /pictures/items/upload']);
+    pedidos.length = 0;
+    assert.equal((await llamar('/api/fotos/subir', { dataUrl: 'https://otra/foto.jpg' })).status, 400);
+    for (const fotos of [[], undefined, 'a-1', ['aaa', 'aaa'], ['aaa', ''], [{ source: 'http://x' }], Array.from({ length: 25 }, (_, i) => `foto-${i}`)]) {
+      assert.equal((await llamar('/api/publicaciones/MLA100000001', { accion: 'fotos', fotos })).status, 400, JSON.stringify(fotos));
+    }
+    assert.deepEqual(pedidos, [], 'con una lista mala no se manda nada');
+    r = await llamar('/api/publicaciones/MLA100000001', { accion: 'fotos', fotos: ['nueva-1', 'f-MLA100000001'] });
+    assert.equal(r.status, 200);
+    assert.deepEqual(pedidos.map(p => [p.metodo, p.ruta, p.cuerpo]), [['PUT', '/items/MLA100000001', { pictures: [{ id: 'nueva-1' }, { id: 'f-MLA100000001' }] }]]);
+  });
+});
+
+const dosColores = [{ id: 'MLA1', talle: '40', color: 'Rojo' }, { id: 'MLA2', talle: '41', color: 'Rojo' }, { id: 'MLA3', talle: '40', color: 'Azul' }];
+const fotosDe = (...ids) => ids.map(id => ({ id, url: `https://x/${id}.jpg` }));
+
+/** El diálogo real de fotos con un DOM mínimo, una API que anota y un editor de mentira. */
+function montarFotos({ items = talles3, porItem, max = 10, falla = {}, alcance = 'todos', retener = {} } = {}) {
+  const els = new Map();
+  const crear = tag => ({ tag, hijos: [], textContent: '', className: '', hidden: false, disabled: false, replaceChildren(...h) { this.hijos = h; }, append(...h) { this.hijos.push(...h); }, setAttribute() {} });
+  const $ = id => { if (!els.has(id)) els.set(id, Object.assign(crear('x'), { value: '', open: false, showModal() { this.open = true; }, close() { this.open = false; } })); return els.get(id); };
+  const llamadas = [], toasts = [], editores = [], miniaturas = [];
+  const pub = { reg: { id: 'A' }, ficha: { publicacion: { talles: [{ talle: '40', fotos: [0] }] } }, ocupado: false };
+  let subidas = 0;
+  const api = async (ruta, cuerpo, metodo) => {
+    llamadas.push({ ruta, cuerpo, metodo });
+    await retener[ruta];
+    const motivo = falla[ruta];
+    if (motivo) throw new Error(motivo);
+    if (ruta.startsWith('/api/fotos?')) return { items: porItem || Object.fromEntries(items.map(i => [i.id, fotosDe('p1', 'p2')])), max, fallaron: [] };
+    if (ruta === '/api/fotos/subir') return { id: `sub-${++subidas}` };
+    return { ok: true };
+  };
+  const d = FotosPublicadas.crearFotosPublicadas({ $, crear, api, toast: t => toasts.push(t), pub, items: () => items, alcancePanel: () => alcance,
+    rotuloDe: v => [v.talle, v.color].filter(Boolean).join(' · '), opcion: (text, value) => ({ text, value }),
+    escalar: async url => { if (url === 'rota') throw new Error('rota'); return { dataUrl: `data:image/jpeg,${url}` }; },
+    bajarFoto: async url => `data:image/jpeg,bajada-${url.split('/').pop()}`, urlDe: a => a, soltarUrl() {},
+    abrirEditor: async (i, destino) => editores.push({ i, destino }),
+    aplicarEnCadaItem: front.aplicarEnCadaItem, textoResultado: front.textoResultado, alGuardar: (...a) => miniaturas.push(a) });
+  const urls = id => $(id).hijos.map(li => li.hijos[0].src.replace(/^.*\//, '').replace(/\.jpg$/, ''));
+  const escrituras = () => llamadas.filter(l => l.cuerpo !== undefined || l.metodo);
+  const puts = () => llamadas.filter(l => l.ruta.startsWith('/api/publicaciones/')).map(l => [l.ruta.split('/').pop(), l.cuerpo.fotos]);
+  const aviso = () => $('fotospub-aviso').hijos[0]?.textContent || '';
+  return { d, $, llamadas, toasts, editores, miniaturas, pub, urls, escrituras, puts, aviso, lista: () => urls('fotospub-lista'), alcance: () => $('fotospub-alcance').value };
+}
+
+test('fotos: a cuáles se pueden aplicar, y de entrada nunca a todos los colores', () => {
+  const rotulo = i => [i.talle, i.color].filter(Boolean).join(' · ');
+  const a = FotosPublicadas.alcancesDeFotos(dosColores, rotulo);
+  assert.deepEqual(a.map(x => [x.clave, x.ids.length]), [['todos', 3], ['color:Rojo', 2], ['color:Azul', 1], ['MLA1', 1], ['MLA2', 1], ['MLA3', 1]]);
+  assert.equal(FotosPublicadas.alcanceInicial(a, dosColores, 'todos'), 'color:Rojo');
+  assert.equal(FotosPublicadas.alcanceInicial(a, dosColores, 'MLA3'), 'MLA3');
+  assert.equal(FotosPublicadas.alcanceInicial(FotosPublicadas.alcancesDeFotos(talles3, rotulo), talles3, 'todos'), 'todos');
+  const soloColor = [{ id: 'MLA1', color: 'Rojo' }, { id: 'MLA2', color: 'Azul' }];
+  const b = FotosPublicadas.alcancesDeFotos(soloColor, rotulo);
+  assert.deepEqual(b.map(x => x.clave), ['todos', 'MLA1', 'MLA2']);
+  assert.equal(FotosPublicadas.alcanceInicial(b, soloColor, 'todos'), 'MLA1');
+});
+
+await testA('fotos: abrir, reordenar, sacar, agregar y revisar no escriben nada; «Sí» sube las nuevas y recién después cambia, una por una', async () => {
+  const m = montarFotos();
+  await m.d.abrir();
+  assert.deepEqual([m.lista(), m.alcance(), m.$('fotospub-revisar').disabled], [['p1', 'p2'], 'todos', true]);
+  await m.d.enviar();   // sin revisar no hay nada que mandar
+  m.d.mover(1, 0);
+  await m.d.agregar(['n.jpg', 'rota']);
+  assert.match(m.aviso(), /Una foto no se pudo leer/);
+  m.d.revisar();
+  assert.deepEqual([m.$('fotospub-confirmar').hidden, m.urls('fotospub-como-quedan')], [false, ['p2', 'p1', 'jpeg,n']]);
+  assert.match(m.$('fotospub-para').textContent, /Así van a quedar en: 40, 41, 42\./);
+  assert.deepEqual(m.escrituras(), []);
+  m.d.volver();
+  await m.d.enviar();
+  assert.deepEqual(m.escrituras(), [], 'volver anula la confirmación');
+  m.d.revisar();
+  await Promise.all([m.d.enviar(), m.d.enviar()]);
+  const rutas = m.llamadas.filter(l => l.cuerpo !== undefined && !l.ruta.startsWith('/api/registros')).map(l => l.ruta);
+  assert.deepEqual(rutas, ['/api/fotos/subir', '/api/publicaciones/MLA1', '/api/publicaciones/MLA2', '/api/publicaciones/MLA3'], 'una sola vez, subir antes que cambiar');
+  assert.deepEqual(m.puts()[0][1], ['p2', 'p1', 'sub-1']);
+  assert.match(m.aviso(), /Fotos cambiadas en los 3 talles\./);
+  assert.deepEqual([m.pub.ocupado, m.d.sinGuardar(), m.$('fotospub-revisar').disabled], [false, false, true]);
+  const reg = m.llamadas.find(l => l.metodo === 'PUT');
+  assert.equal(reg.ruta, '/api/registros/A');
+  assert.deepEqual([reg.cuerpo.fotos.map(f => f.id), reg.cuerpo.publicacion.talles], [['p2', 'p1', 'sub-1'], [{ talle: '40' }]]);
+  assert.deepEqual(m.miniaturas, [['A', 'https://x/p2.jpg']]);
+  m.d.cerrar();
+  assert.equal(m.$('fotospub').open, false);
+});
+
+await testA('fotos: si una subida falla no se cambia ninguna publicación, y al reintentar no se sube dos veces lo que ya subió', async () => {
+  const falla = {};
+  const m = montarFotos({ falla });
+  await m.d.abrir();
+  await m.d.agregar(['a', 'b']);
+  m.d.revisar();
+  let n = 0;
+  Object.defineProperty(falla, '/api/fotos/subir', { get: () => (++n === 2 ? 'se cortó' : undefined), configurable: true });
+  await m.d.enviar();
+  assert.deepEqual(m.puts(), []);
+  assert.match(m.aviso(), /No se pudo subir la foto 4: se cortó\. No se cambió ninguna publicación/);
+  assert.equal(m.pub.ocupado, false);
+  m.d.revisar();
+  await m.d.enviar();
+  assert.equal(m.llamadas.filter(l => l.ruta === '/api/fotos/subir').length, 3, 'a (1), b falla (2), b otra vez (3)');
+  assert.deepEqual(m.puts().map(p => p[1]), Array(3).fill(['p1', 'p2', 'sub-1', 'sub-2']));
+});
+
+await testA('fotos: nunca queda sin fotos, ni sacando ni con una respuesta vacía', async () => {
+  const m = montarFotos();
+  await m.d.abrir();
+  m.d.sacar(0);
+  m.d.sacar(0);
+  assert.deepEqual(m.lista(), ['p2']);
+  assert.match(m.aviso(), /no puede quedar sin fotos/);
+  assert.equal(m.$('fotospub-lista').hijos[0].hijos[2].hijos[4].disabled, true);
+  const vacia = montarFotos({ porItem: { MLA1: [], MLA2: [], MLA3: [] } });
+  await vacia.d.abrir();
+  vacia.d.revisar();
+  await vacia.d.enviar();
+  assert.deepEqual(vacia.escrituras(), []);
+  assert.match(vacia.aviso(), /ninguna foto/);
+  const caida = montarFotos({ falla: { '/api/fotos?ids=MLA1,MLA2,MLA3': 'sin señal' } });
+  await caida.d.abrir();
+  caida.d.revisar();
+  await caida.d.enviar();
+  assert.deepEqual([caida.escrituras(), /No se pudieron traer las fotos: sin señal/.test(caida.aviso())], [[], true]);
+});
+
+await testA('fotos: con colores va solo al color elegido; con «Todas» avisa que se igualan; lo que ya está igual no se manda; se dice cuál falló', async () => {
+  const porItem = { MLA1: fotosDe('r1', 'r2'), MLA2: fotosDe('r1', 'r2'), MLA3: fotosDe('a1') };
+  const m = montarFotos({ items: dosColores, porItem });
+  await m.d.abrir();
+  assert.deepEqual([m.alcance(), m.lista(), m.$('fotospub-distintas').hidden], ['color:Rojo', ['r1', 'r2'], true]);
+  m.d.mover(1, 0);
+  m.d.revisar();
+  await m.d.enviar();
+  assert.deepEqual(m.puts().map(p => p[0]), ['MLA1', 'MLA2'], 'el azul no se toca');
+  assert.ok(!m.llamadas.some(l => l.metodo === 'PUT' && l.cuerpo.fotos), 'el borrador no cambia si no las tienen todas');
+  // elegir el azul muestra las del azul
+  m.$('fotospub-alcance').value = 'color:Azul';
+  m.d.alCambiarAlcance();
+  assert.deepEqual(m.lista(), ['a1']);
+  m.$('fotospub-alcance').value = 'todos';
+  m.d.alCambiarAlcance();
+  assert.deepEqual([m.lista(), m.$('fotospub-distintas').hidden], [['r2', 'r1'], false]);
+  m.llamadas.length = 0;
+  m.d.revisar();
+  await m.d.enviar();
+  assert.deepEqual(m.puts(), [['MLA3', ['r2', 'r1']]], 'a los rojos no hace falta');
+
+  const falla = montarFotos({ falla: { '/api/publicaciones/MLA2': 'ML dijo que no' } });
+  await falla.d.abrir();
+  falla.d.mover(0, 1);
+  falla.d.revisar();
+  await falla.d.enviar();
+  assert.equal(falla.puts().length, 3);
+  assert.match(falla.aviso(), /Fotos cambiadas en 2 de 3 talles\. No se pudo en: 41 \(ML dijo que no\)/);
+  assert.equal(falla.$('fotospub-revisar').disabled, false, 'se puede reintentar la que faltó');
+  falla.llamadas.length = 0;
+  falla.d.revisar();
+  await falla.d.enviar();
+  assert.deepEqual(falla.puts().map(p => p[0]), ['MLA2']);
+});
+
+await testA('fotos: cambiar a cuáles va con cambios a medias no los pisa', async () => {
+  const m = montarFotos({ items: dosColores, porItem: { MLA1: fotosDe('r1', 'r2'), MLA2: fotosDe('r1', 'r2'), MLA3: fotosDe('a1') } });
+  await m.d.abrir();
+  m.d.sacar(1);
+  m.$('fotospub-alcance').value = 'MLA3';
+  m.d.alCambiarAlcance();
+  assert.deepEqual(m.lista(), ['r1']);
+  assert.match(m.aviso(), /como las venías armando/);
+});
+
+await testA('fotos: recortar baja la foto y abre el editor en 1:1; sin cambios conserva su id, editada se sube', async () => {
+  const m = montarFotos();
+  await m.d.abrir();
+  await m.d.recortar(1);
+  const { i, destino } = m.editores[0];
+  assert.deepEqual([i, destino.aspecto, destino.fotos()[1].dataUrl], [1, '1', 'data:image/jpeg,bajada-p2.jpg']);
+  assert.equal(m.$('fotospub-revisar').disabled, true, 'bajarla no es un cambio');
+  assert.equal(m.d.sinGuardar(), false);
+  const f = destino.fotos()[1];
+  Object.assign(f, { original: f.dataUrl, dataUrl: 'data:image/jpeg,recortada' });   // lo que hace el editor al aplicar
+  delete f.id;
+  destino.cambiaron();
+  assert.deepEqual([m.$('fotospub-revisar').disabled, m.d.sinGuardar()], [false, true]);
+  Object.assign(f, { dataUrl: f.original });   // «volver a la original»: vuelve a ser la que ya estaba
+  destino.cambiaron();
+  assert.equal(m.d.sinGuardar(), false);
+  f.dataUrl = 'data:image/jpeg,recortada';
+  destino.cambiaron();
+  m.d.revisar();
+  await m.d.enviar();
+  assert.deepEqual(m.llamadas.find(l => l.ruta === '/api/fotos/subir').cuerpo, { dataUrl: 'data:image/jpeg,recortada' });
+  assert.deepEqual(m.puts()[0][1], ['p1', 'sub-1']);
+});
+
+await testA('fotos: cerrar o «atrás» con cambios avisa antes de descartar, y mientras envía no se cierra', async () => {
+  let soltar;
+  const m = montarFotos({ retener: { '/api/publicaciones/MLA1': new Promise(r => { soltar = r; }) } });
+  await m.d.abrir();
+  m.d.mover(0, 1);
+  m.d.revisar();
+  let frenado = 0;
+  const evento = { preventDefault: () => { frenado++; } };
+  m.d.alCancelar(evento);   // con la confirmación a la vista vuelve a editar
+  assert.deepEqual([frenado, m.$('fotospub-confirmar').hidden], [1, true]);
+  m.d.cerrar();
+  assert.equal(m.$('fotospub').open, true);
+  assert.match(m.aviso(), /sin enviar/);
+  m.d.revisar();
+  const yendo = m.d.enviar();
+  await tick();
+  m.d.cerrar();
+  m.d.alCancelar(evento);
+  m.d.mover(0, 1);
+  assert.deepEqual([m.$('fotospub').open, frenado, m.pub.ocupado, m.d.sinGuardar()], [true, 2, true, true]);
+  soltar();
+  await yendo;
+  m.d.cerrar();
+  assert.equal(m.$('fotospub').open, false);
+  const otra = montarFotos();
+  await otra.d.abrir();
+  otra.d.mover(0, 1);
+  otra.d.cerrar();
+  otra.d.cerrar();
+  assert.deepEqual([otra.$('fotospub').open, otra.escrituras()], [false, []]);
+});
+
+await testA('editor: sobre las fotos de lo publicado edita esa lista, no la de la publicación nueva, y no deja sacar la única', async () => {
+  const m = await montarEditor();
+  const lista = [{ id: 'x', dataUrl: 'data:image/jpeg;fake,1200x675' }];
+  let cambios = 0;
+  await m.abrirEditor(0, { fotos: () => lista, aspecto: '1', cambiaron: () => { cambios++; } });
+  assert.deepEqual([m.editor.aspecto, m.$('editor-sacar').disabled], [1, true]);
+  m.tocar('editor-sacar');
+  assert.equal(lista.length, 1);
+  m.tocar('editor-aplicar');
+  assert.deepEqual([cambios, lista[0].dataUrl, lista[0].id, m.estado.fotos], [1, 'data:image/jpeg;fake,675x675', undefined, [{ dataUrl: m.original, id: 'p1' }]]);
+  await m.abrirEditor(0);   // sin destino vuelve a ser la publicación nueva
+  assert.equal(m.editor.destino, null);
+});
+
+test('fotos de lo publicado: está cableado en index.html, app.js y sw.js, y no toca el DOM ni la red por su cuenta', () => {
+  const lee = f => readFileSync(new URL(f, import.meta.url), 'utf8');
+  const html = lee('../index.html'), fuente = lee('../fotos-pub.js');
+  for (const id of new Set([...fuente.matchAll(/\$\('(fotospub[\w-]*)'/g)].map(x => x[1]).concat('pub-fotos', 'fotospub-cerrar', 'fotospub-archivos'))) assert.equal(html.split(`id="${id}"`).length, 2, id);
+  assert.ok(html.indexOf('src="fotos-pub.js') > 0 && html.indexOf('src="fotos-pub.js') < html.indexOf('src="app.js'));
+  assert.match(lee('../sw.js'), /'fotos-pub\.js\?v=\d+'/);
+  assert.equal(fuenteApp.match(/fotosPublicadas\.enviar/g).length, 1);
+  assert.match(fuenteApp, /\$\('fotospub'\)\.addEventListener\('cancel', fotosPublicadas\.alCancelar\);/);
+  assert.match(fuenteApp, /extras: \{[^}]*fotosPublicadas\.sinGuardar\(\)/);
+  assert.doesNotMatch(fuente, /\bdocument\b|\bfetch\(|\bwindow\./);
+});
+
 console.log(`\n${n} tests en verde`);

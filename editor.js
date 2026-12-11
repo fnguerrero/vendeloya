@@ -18,6 +18,7 @@ const MIN_RECORTE = 28;       // lado mínimo del recorte en la vista (px)
 
 const editor = {
   idx: -1,
+  destino: null,        // otra lista de fotos que no es la de la publicación nueva: { fotos(), cambiaron(), aspecto }
   trabajo: null,        // canvas con la foto (ya girada), en tamaño real
   vista: null,          // canvas chico para mostrar
   base: null,           // píxeles de la vista sin ajustes
@@ -30,6 +31,10 @@ const editor = {
   zona: null,           // en una ya completada: dónde está la foto (fracciones); afuera es margen blanco
   pendiente: 0
 };
+
+/* De qué lista son las fotos que se editan y a quién se le avisa cuando cambian. */
+const fotosDelEditor = () => (editor.destino ? editor.destino.fotos() : estado.fotos);
+const cambioEnFotos = opciones => (editor.destino ? editor.destino.cambiaron(opciones) : fotosCambiaron(opciones));
 
 /* ---------- lienzos ---------- */
 
@@ -376,7 +381,7 @@ function pintarAjustes() {
 }
 
 async function restablecer() {
-  const f = estado.fotos[editor.idx];
+  const f = fotosDelEditor()[editor.idx];
   editor.ajustes = { ...AJUSTES_CERO };
   marcarCompletar(false);
   pintarAjustes();
@@ -389,14 +394,16 @@ async function restablecer() {
 
 /* ---------- abrir y aplicar ---------- */
 
-async function abrirEditor(i) {
-  const f = estado.fotos[i];
+async function abrirEditor(i, destino = null) {
+  editor.destino = destino;
+  const f = fotosDelEditor()[i];
   if (!f) return;
   editor.idx = i;
   editor.girado = false;
   $('editor').showModal();
   try {
     await restablecer();
+    if (destino?.aspecto) elegirAspecto(destino.aspecto);
   } catch (e) {
     $('editor').close();
     toast(e.message);
@@ -407,14 +414,14 @@ async function abrirEditor(i) {
 
 /** Lo que dicen los botones de orden y de "volver a la original". */
 function pintarOrden() {
-  const i = editor.idx, n = estado.fotos.length;
-  const enRevision = !$('paso-revision').hidden;
+  const i = editor.idx, fotos = fotosDelEditor(), n = fotos.length;
+  const conservarUna = !!editor.destino || !$('paso-revision').hidden;
   $('editor-titulo').textContent = `Foto ${i + 1} de ${n}${i === 0 ? ' · portada' : ''}`;
   $('editor-antes').disabled = i === 0;
   $('editor-despues').disabled = i === n - 1;
   $('editor-portada').disabled = i === 0;
-  $('editor-sacar').disabled = enRevision && n <= 1;
-  $('editor-original').hidden = !estado.fotos[i]?.original;
+  $('editor-sacar').disabled = conservarUna && n <= 1;
+  $('editor-original').hidden = !fotos[i]?.original;
 }
 
 /** La foto editada y, si le queda margen blanco, dónde está la foto adentro. `ed` es lo que se le hace: el editor abierto o
@@ -442,12 +449,12 @@ function huboCambios() {
 }
 
 function aplicarEdicion() {
-  const f = estado.fotos[editor.idx];
+  const f = fotosDelEditor()[editor.idx];
   if (!f || !editor.trabajo || !huboCambios()) { $('editor').close(); return; }
   reemplazarFoto(f, exportar());
   editor.girado = false;
   $('editor').close();
-  fotosCambiaron({ portada: editor.idx === 0 });
+  cambioEnFotos({ portada: editor.idx === 0 });
   toast('Foto editada. Podés volver a la original cuando quieras.');
 }
 
@@ -518,7 +525,7 @@ for (const clave of Object.keys(AJUSTES_CERO)) {
 }
 
 $('editor-original').addEventListener('click', () => {
-  const f = estado.fotos[editor.idx];
+  const f = fotosDelEditor()[editor.idx];
   if (!f?.original) return;
   f.dataUrl = f.original;
   if (f.zonaOriginal) f.zona = f.zonaOriginal; else delete f.zona;
@@ -526,23 +533,26 @@ $('editor-original').addEventListener('click', () => {
   delete f.zonaOriginal;
   delete f.id;
   $('editor').close();
-  fotosCambiaron({ portada: editor.idx === 0 });
+  cambioEnFotos({ portada: editor.idx === 0 });
   toast('Volviste a la foto original.');
 });
 
 function moverDesdeEditor(de, a) {
-  moverFoto(de, a);
+  if (editor.destino) { const l = fotosDelEditor(); if (l[de] && a >= 0 && a < l.length) l.splice(a, 0, ...l.splice(de, 1)); }
+  else moverFoto(de, a);
   editor.idx = a;
-  fotosCambiaron({ portada: de === 0 || a === 0 });
+  cambioEnFotos({ portada: de === 0 || a === 0 });
   pintarOrden();
 }
 $('editor-antes').addEventListener('click', () => moverDesdeEditor(editor.idx, editor.idx - 1));
 $('editor-despues').addEventListener('click', () => moverDesdeEditor(editor.idx, editor.idx + 1));
 $('editor-portada').addEventListener('click', () => moverDesdeEditor(editor.idx, 0));
 $('editor-sacar').addEventListener('click', () => {
-  estado.fotos.splice(editor.idx, 1);
+  const fotos = fotosDelEditor();
+  if (editor.destino && fotos.length < 2) return;   // una publicación no puede quedar sin fotos
+  fotos.splice(editor.idx, 1);
   $('editor').close();
-  fotosCambiaron({ portada: editor.idx === 0 });
+  cambioEnFotos({ portada: editor.idx === 0 });
   toast('Foto sacada.');
 });
 

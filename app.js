@@ -1433,7 +1433,7 @@ async function aplicarEnCadaItem(ids, rotulos, llamar) {
   return { hechos, fallos };
 }
 
-const TEXTO_ACCION = { precio: 'Precio cambiado', stock: 'Stock cambiado', descripcion: 'Descripción cambiada', pausar: 'Publicación pausada', reactivar: 'Publicación activa de nuevo', vendida: 'Marcada como vendida' };
+const TEXTO_ACCION = { precio: 'Precio cambiado', stock: 'Stock cambiado', fotos: 'Fotos cambiadas', descripcion: 'Descripción cambiada', pausar: 'Publicación pausada', reactivar: 'Publicación activa de nuevo', vendida: 'Marcada como vendida' };
 /** Lo que dice el aviso tras un cambio sobre `total` ítems de los que `fallos` no se pudieron: nunca dice "listo" si quedaron talles sin cambiar. */
 function textoResultado(accion, total, fallos) {
   const base = TEXTO_ACCION[accion] || 'Listo';
@@ -2413,7 +2413,8 @@ const pub = { reg: null, seg: null, preguntas: [], ficha: null, items: [], ocupa
 const panel = crearPanelPublicacion({
   pub, $, api: (...a) => api(...a), toast, miles, ESTADOS, historialVista, cargarSeguimiento, dibujarTalles, dibujarHistorial, dibujarPreguntas,
   rotuloDe: v => rotuloDe(v), opcion: (texto, valor) => new Option(texto, valor),
-  idsDeAlcance, aplicarEnCadaItem, textoResultado
+  idsDeAlcance, aplicarEnCadaItem, textoResultado,
+  extras: { sinGuardar: () => fotosPublicadas.sinGuardar() }
 });
 const abrirPublicacion = panel.abrir;
 const accionPublicacion = panel.accion;
@@ -2487,6 +2488,35 @@ function dibujarPreguntas() {
 }
 
 $('pub-cerrar').addEventListener('click', () => $('pub').close());
+
+/* Cambiar las fotos de lo publicado (la lógica está en fotos-pub.js). Con una sola publicación, su id es el del registro. */
+const itemsDeLaPublicacion = () => {
+  const varios = panel.itemsDelPanel();
+  return varios.length ? varios : panel.idsDelPanel().map(id => ({ id }));
+};
+const fotosPublicadas = FotosPublicadas.crearFotosPublicadas({
+  $, crear: etiqueta => document.createElement(etiqueta), api: (...a) => api(...a), toast, pub,
+  items: itemsDeLaPublicacion, alcancePanel: () => $('pub-alcance').value, rotuloDe: v => rotuloDe(v),
+  opcion: (texto, valor) => new Option(texto, valor), escalar, bajarFoto,
+  urlDe: a => URL.createObjectURL(a), soltarUrl: u => URL.revokeObjectURL(u),
+  abrirEditor: (...a) => abrirEditor(...a), aplicarEnCadaItem, textoResultado,
+  alGuardar: (registroId, miniatura) => {
+    const r = historialVista.registros.find(x => x.id === registroId);
+    if (r) { r.thumb = miniatura; dibujarHistorial(historialVista.registros); }
+  }
+});
+$('pub-fotos').addEventListener('click', fotosPublicadas.abrir);
+$('fotospub-cerrar').addEventListener('click', fotosPublicadas.cerrar);
+$('fotospub').addEventListener('cancel', fotosPublicadas.alCancelar);
+$('fotospub-alcance').addEventListener('change', fotosPublicadas.alCambiarAlcance);
+$('fotospub-archivos').addEventListener('change', e => {
+  const archivos = [...e.target.files];
+  e.target.value = '';
+  fotosPublicadas.agregar(archivos);
+});
+$('fotospub-revisar').addEventListener('click', fotosPublicadas.revisar);
+$('fotospub-volver').addEventListener('click', fotosPublicadas.volver);
+$('fotospub-enviar').addEventListener('click', fotosPublicadas.enviar);
 /* Republicar una vendida o finalizada: un borrador nuevo con sus fotos y datos, y el último precio de MercadoLibre. */
 $('pub-republicar').addEventListener('click', async () => {
   const r = pub.reg;
@@ -3023,6 +3053,25 @@ function demoImportar(ruta, cuerpo, regs, extra) {
 // Las ventas del demo viven en ventas.js: inventadas y en memoria (?falla=ventas, mensajes o enviar).
 const demoVentas = VentasML.crearDemo({ fallas: FALLAS, registros: () => Object.values(demoRegs()).filter(r => r.estado === 'publicada').map(r => r.id) });
 
+/* Fotos de lo publicado en el demo: dos apaisadas inventadas (para que recortar 1:1 haga algo) y lo que se suba,
+   solo en memoria. */
+const demoSubidas = {};
+function demoFoto(id) {
+  if (demoSubidas[id]) return demoSubidas[id];
+  const color = ['#3483fa', '#00a650', '#ff7733', '#7b4bd8'][[...id].reduce((t, c) => t + c.charCodeAt(0), 0) % 4];
+  return `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="900" height="600"><rect width="900" height="600" fill="${color}"/><circle cx="450" cy="300" r="200" fill="#fff"/><text x="450" y="330" font-size="90" text-anchor="middle" fill="#333">${id.replace('demo-', '')}</text></svg>`)}`;
+}
+function demoFotos(ruta, cuerpo) {
+  if (cuerpo) {
+    const id = `demo-sub-${Object.keys(demoSubidas).length + 1}`;
+    demoSubidas[id] = cuerpo.dataUrl;
+    return { id };
+  }
+  const acciones = demoExtra(demoRegs()).acciones;
+  const ids = new URLSearchParams(ruta.split('?')[1]).get('ids').split(',');
+  return { items: Object.fromEntries(ids.map(i => [i, (acciones[i]?.fotos || ['demo-foto-1', 'demo-foto-2']).map(id => ({ id, url: demoFoto(id) }))])), max: 10, fallaron: [] };
+}
+
 async function apiDemo(ruta, cuerpo, metodo) {
   await new Promise(r => setTimeout(r, 400));
   if (ruta.startsWith('/api/ventas')) return demoVentas(ruta, cuerpo);
@@ -3123,6 +3172,7 @@ async function apiDemo(ruta, cuerpo, metodo) {
     return { id: items[0].id, permalink: items[0].permalink, estado: 'demo', items, fallaron: vars.filter(v => v.talle === '44').map(v => ({ ...quien(v), error: 'MercadoLibre rechazó este talle' })) };
   }
 
+  if (ruta.startsWith('/api/fotos')) return demoFotos(ruta, cuerpo);
   const regs = demoRegs();
   const extra = demoExtra(regs);
   if (ruta.startsWith('/api/importa')) return demoImportar(ruta, cuerpo, regs, extra);
@@ -3165,7 +3215,8 @@ async function apiDemo(ruta, cuerpo, metodo) {
     } else if (cuerpo.accion === 'descripcion') {
       if (String(cuerpo.descripcion || '').trim().length < 2) throw new Error('Escribí la descripción.');
       a.descripcion = String(cuerpo.descripcion).trim();
-    } else a.estado = { pausar: 'pausada', reactivar: 'activa', vendida: 'vendida' }[cuerpo.accion] || a.estado;
+    } else if (cuerpo.accion === 'fotos') a.fotos = cuerpo.fotos;
+    else a.estado = { pausar: 'pausada', reactivar: 'activa', vendida: 'vendida' }[cuerpo.accion] || a.estado;
     extra.acciones[ma[1]] = a;
     demoExtra(regs, extra);
     return cuerpo.accion === 'descripcion' ? { descripcion: a.descripcion } : { estado: a.estado || 'activa', precio: a.precio ?? null, cantidad: a.cantidad ?? null };

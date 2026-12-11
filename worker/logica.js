@@ -567,6 +567,10 @@ export function juntarSeguimiento(pubs, porItem) {
 
 const err400 = m => Object.assign(new Error(m), { status: 400 });
 
+/* Tope de cordura: cuántas admite cada categoría lo dice MercadoLibre. */
+export const MAX_FOTOS_PUBLICACION = 24;
+const ID_DE_FOTO = /^[\w-]{3,80}$/;
+
 /** Cuerpo del PUT /items/{id} para cada acción de la app (precio y stock llevan su valor). */
 export function cambioPublicacion(accion, valor) {
   if (accion === 'precio') {
@@ -578,6 +582,15 @@ export function cambioPublicacion(accion, valor) {
     const n = Number(valor);
     if (valor === '' || valor === null || !Number.isInteger(n) || n < 1 || n > 999999) throw err400('El stock tiene que ser un número entero de 1 a 999999 (para dejar de vender, pausá o cerrá la publicación).');
     return { available_quantity: n };
+  }
+  if (accion === 'fotos') {
+    // La lista entera y en orden (la primera es la portada): MercadoLibre reemplaza las que había. Nunca vacía.
+    const ids = Array.isArray(valor) ? valor : [];
+    if (!ids.length) throw err400('La publicación no puede quedar sin fotos.');
+    if (ids.length > MAX_FOTOS_PUBLICACION || new Set(ids).size !== ids.length || !ids.every(id => typeof id === 'string' && ID_DE_FOTO.test(id))) {
+      throw err400('La lista de fotos no es válida.');
+    }
+    return { pictures: ids.map(id => ({ id })) };
   }
   const estados = { pausar: 'paused', reactivar: 'active', vendida: 'closed' };
   if (!estados[accion]) throw err400('Acción desconocida.');

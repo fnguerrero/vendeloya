@@ -22,7 +22,9 @@
      GET  /api/preguntas         preguntas sin responder, con el registro al que pertenecen
      POST /api/preguntas/<id>/borrador    Claude propone una respuesta (no la envía)
      POST /api/preguntas/<id>/responder   envía la respuesta a MercadoLibre
-     POST /api/publicaciones/<mlId>       precio | pausar | reactivar | vendida
+     POST /api/publicaciones/<mlId>       precio | stock | descripcion | fotos | pausar | reactivar | vendida
+     GET  /api/fotos?ids=MLA1,MLA2        las fotos que tienen hoy esas publicaciones (solo lectura)
+     POST /api/fotos/subir                sube UNA foto y devuelve su id (no cambia ninguna publicación)
      GET  /api/importables?desde=N        publicaciones de la cuenta que no están en el historial (paginado)
      POST /api/importar                   las suma al historial (en MercadoLibre solo lee)
      GET  /api/ventas?desde=N             ventas de la cuenta, más nuevas primero (paginado, solo lectura)
@@ -71,6 +73,7 @@ const ORIGENES = [
 /* Hasta 6 fotos de ~1200 px en base64. */
 const MAX_CUERPO = 15 * 1024 * 1024;
 const MAX_FOTOS = 6;
+const MAX_ITEMS_FOTOS = 40;   // talles y colores de una publicación: dos multiget de 20
 
 /* ---------- respuestas ---------- */
 
@@ -472,11 +475,38 @@ async function cambiarPublicacion(env, mlId, cuerpo) {
     if (r.status === 404) await ml(env, `/items/${mlId}/description`, { metodo: 'POST', cuerpo: { plain_text: texto } });
     return { descripcion: texto };
   }
-  const cambio = cambioPublicacion(cuerpo.accion, cuerpo.accion === 'stock' ? cuerpo.stock : cuerpo.precio);
+  const cambio = cambioPublicacion(cuerpo.accion, cuerpo.accion === 'stock' ? cuerpo.stock : cuerpo.accion === 'fotos' ? cuerpo.fotos : cuerpo.precio);
   const { datos } = await ml(env, `/items/${mlId}`, { metodo: 'PUT', cuerpo: cambio });
   await env.KV.delete('seguimiento');
   return { estado: estadoPublicacion(datos), precio: Number.isFinite(datos?.price) ? datos.price : null,
     cantidad: Number.isFinite(datos?.available_quantity) ? datos.available_quantity : null };
+}
+
+/** Las fotos que tiene hoy cada publicación pedida (solo lectura) y cuántas admite su categoría. */
+async function fotosPublicadas(env, idsCrudos) {
+  const ids = [...new Set(String(idsCrudos || '').split(',').filter(Boolean))];
+  if (!ids.length || ids.length > MAX_ITEMS_FOTOS || !ids.every(idItemValido)) {
+    throw Object.assign(new Error('Faltan las publicaciones.'), { status: 400 });
+  }
+  const { items, fallaron } = await traerItems(env, ids, 'id,category_id,pictures');
+  if (!items.length) throw Object.assign(new Error(`MercadoLibre no devolvió las fotos: ${fallaron[0]?.error || 'sin datos'}`), { status: 502 });
+  const categoria = items.find(i => /^[A-Z]{3}\d+$/.test(i.category_id || ''))?.category_id;
+  let max = null;
+  if (categoria) {
+    try { max = (await ml(env, `/categories/${categoria}`, { conToken: false })).datos?.settings?.max_pictures_per_item || null; }
+    catch (e) { console.log('fotos: categoría', e.status || 500); }
+  }
+  return {
+    items: Object.fromEntries(items.map(i => [i.id, (i.pictures || []).filter(f => f?.id).map(f => ({ id: f.id, url: f.secure_url || f.url }))])),
+    max, fallaron
+  };
+}
+
+/** Sube UNA foto a MercadoLibre y devuelve su id. No cambia ninguna publicación. */
+async function subirFoto(env, cuerpo) {
+  const [id] = await subirFotos(env, [{ dataUrl: cuerpo.dataUrl }]);
+  if (!id) throw Object.assign(new Error('MercadoLibre no devolvió la foto subida.'), { status: 502 });
+  return { id };
 }
 
 /**
@@ -1305,6 +1335,7 @@ export default {
       if (request.method === 'GET' && url.pathname === '/api/preguntas') return json(await preguntas(env), 200, origen);
       if (request.method === 'GET' && url.pathname === '/api/comision') return json(await comision(env, url.searchParams.get('categoria'), url.searchParams.get('precio')), 200, origen);
       if (request.method === 'GET' && url.pathname === '/api/importables') return json(await importables(env, url.searchParams.get('desde')), 200, origen);
+      if (request.method === 'GET' && url.pathname === '/api/fotos') return json(await fotosPublicadas(env, url.searchParams.get('ids')), 200, origen);
       if (request.method === 'GET' && url.pathname === '/api/ventas') return json(await ventas(env, url.searchParams.get('desde')), 200, origen);
       if (request.method === 'GET' && url.pathname === '/api/avisos/clave') return json(await avisos.clavePublica(env), 200, origen);
       const charla = /^\/api\/ventas\/(\d{1,25})\/mensajes$/.exec(url.pathname);
@@ -1339,7 +1370,7 @@ export default {
       const envio = /^\/api\/ventas\/(\d{1,25})\/mensaje$/.exec(url.pathname);
       if (envio) return json(await enviarMensaje(env, envio[1], cuerpo), 200, origen);
 
-      const rutas = { '/api/analizar': analizar, '/api/categoria': cambiarCategoria, '/api/revisar': revisar, '/api/publicar': publicar, '/api/guia-talles': guiaTalles, '/api/condicionales': condicionales, '/api/importar': importar,
+      const rutas = { '/api/analizar': analizar, '/api/categoria': cambiarCategoria, '/api/revisar': revisar, '/api/publicar': publicar, '/api/guia-talles': guiaTalles, '/api/fotos/subir': subirFoto, '/api/condicionales': condicionales, '/api/importar': importar,
         '/api/avisos/suscribir': avisos.suscribir, '/api/avisos/desuscribir': avisos.desuscribir, '/api/avisos/prueba': avisos.prueba };
       const ruta = rutas[url.pathname];
       if (!ruta) return json({ error: 'No existe.' }, 404, origen);

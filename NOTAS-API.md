@@ -55,6 +55,13 @@ La doc bloquea fetchers con 403; se baja con `curl -A "Mozilla/5.0 ..."`.
 - Con Mercado Envíos, MercadoLibre puede exigir que la conversación se inicie con la guía de acciones (`/messages/action_guide/...`): no está hecho; en ese caso se muestra el motivo que devuelva.
 - Permisos: «Venta y envíos de un producto» (ventas) y «Comunicaciones pre y post venta» (mensajes).
 
+## Cambiar las fotos de lo publicado
+Leído en la documentación («Trabajar con imágenes», «Sincroniza y modifica publicaciones», «User Products», 11/12/2026). **Sin validar contra la cuenta real**.
+- `PUT /items/{id}` con `{ pictures: [{id}] }` **reemplaza** la lista: lo que no va se borra, el orden es el que se manda y la primera es la portada. Se puede con la publicación activa y también con ventas.
+- Primero se suben todas las nuevas (`POST /pictures/items/upload`); si una falla no se manda ningún PUT.
+- Con User Products cada talle o color es un ítem con sus fotos; MercadoLibre replica `pictures` (de forma asíncrona) a los ítems del mismo User Product.
+- Se leen con `GET /items?ids=..&attributes=id,category_id,pictures`; el máximo es `settings.max_pictures_per_item` de la categoría.
+
 ## Avisos de ventas y mensajes (cron)
 **Sin validar contra la cuenta real**: solo ML simulado en `worker/test.mjs`.
 - `GET /messages/unread?role=seller&tag=post_sale` (documentado, 11/12/2026) → `{ user_id, results: [{ resource: "/packs/{id}/sellers/{id}", count }] }`. Solo lectura; `role` es obligatorio.

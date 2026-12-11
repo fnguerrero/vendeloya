@@ -10,6 +10,7 @@
     const { pub, $, api, toast, miles, ESTADOS, historialVista, cargarSeguimiento, dibujarTalles, dibujarHistorial, dibujarPreguntas,
       rotuloDe, opcion, idsDeAlcance, aplicarEnCadaItem, textoResultado } = d;
     const ahora = d.ahora || Date.now;
+    const extras = d.extras || {};   // lo que cuelga del panel y vive aparte (fotos…): alAbrir() y sinGuardar()
     const MS_CONFIRMAR = 6000;
 
     const rotuloDeItem = i => rotuloDe(i) || i.id;
@@ -75,7 +76,7 @@
     }
     /** Cómo quedaría un valor en el campo, sin ponerlo (lo escrito no se toca). */
     const comoEnCampo = valor => String(valor).replace(/\r\n?/g, '\n');
-    const sinGuardar = () => ['precio', 'stock', 'descripcion'].some(c => $(`pub-${c}`).value !== cargado[c]);
+    const sinGuardar = () => ['precio', 'stock', 'descripcion'].some(c => $(`pub-${c}`).value !== cargado[c]) || !!extras.sinGuardar?.();
 
     let apertura = 0;       // cuántas veces se abrió el panel: distingue una reapertura de la misma publicación
     let guardandoDe = null; // la publicación cuya descripción está yendo a MercadoLibre
@@ -125,7 +126,7 @@
       $('pub-vendida').hidden = cerrada;
       $('pub-cerrada').hidden = !cerrada;
       $('pub-republicar-caja').hidden = !cerrada;
-      for (const id of ['pub-precio', 'pub-precio-guardar', 'pub-stock', 'pub-stock-guardar', 'pub-descripcion', 'pub-descripcion-guardar']) $(id).disabled = cerrada;
+      for (const id of ['pub-precio', 'pub-precio-guardar', 'pub-stock', 'pub-stock-guardar', 'pub-descripcion', 'pub-descripcion-guardar', 'pub-fotos']) $(id).disabled = cerrada;
     }
 
     /* ---- abrir ---- */
@@ -152,6 +153,7 @@
       desarmarVendida();
       pintarTalles();
       pintar();
+      extras.alAbrir?.(r);
       $('pub').showModal();
       meterCartel();
       cargarFicha(r.id);

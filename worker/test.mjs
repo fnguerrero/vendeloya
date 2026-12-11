@@ -6106,7 +6106,8 @@ async function montarCuadrar(fotos, { frenar = false, mala = null } = {}) {
     cambiaron: o => cambios.push(o)
   });
   const vistas = () => $('cuadrar-lista').hijos.map(li => li.hijos.map(f => f.hijos[0].src.split(',')[1]));
-  const soltar = async () => { while (esperando.length) { esperando.shift()(); await tick(); } };
+  // Se sueltan de la más nueva a la más vieja: así la vista previa anterior termina después que la actual.
+  const soltar = async () => { while (esperando.length) { esperando.pop()(); await tick(); } };
   await d.revisar();
   return { d, $, estado, avisos, cambios, vistas, soltar, ed };
 }

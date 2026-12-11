@@ -11,7 +11,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito+Sans:opsz,wght@6..12,400;6..12,600;6..12,700;6..12,800&display=swap">
-  <link rel="stylesheet" href="styles.css?v=41">
+  <link rel="stylesheet" href="styles.css?v=42">
 </head>
 <body>
   <header class="barra">
@@ -70,7 +70,10 @@
         <h2>Tus publicaciones</h2>
         <span class="titulo-derecha"><small id="historial-actualizado" class="ayuda"></small><button id="importml-abrir" class="enlace" type="button" title="Sumar al historial publicaciones que no hiciste con la app">Importar de MercadoLibre</button><button id="refrescar-historial" class="enlace" type="button">Actualizar</button></span>
       </div>
-      <button id="ventas-abrir" class="boton secundario ancho" type="button">Ventas y mensajes</button>
+      <div class="accesos">
+        <button id="ventas-abrir" class="boton secundario ancho" type="button">Ventas y mensajes</button>
+        <button id="pararevisar-abrir" class="boton secundario ancho" type="button">Para revisar</button>
+      </div>
       <div id="historial-totales" class="totales" hidden aria-label="Totales de tus publicaciones">
         <div><strong id="total-activas">0</strong><span>activas</span></div>
         <div><strong id="total-vendidas">0</strong><span>vendidas</span></div>
@@ -604,6 +607,18 @@
     </div>
   </dialog>
 
+  <dialog id="pararevisar" class="pararevisar" aria-label="Para revisar">
+    <div class="titulo-seccion">
+      <h2>Para revisar</h2>
+      <button id="pararevisar-cerrar" class="icono" type="button" aria-label="Cerrar">✕</button>
+    </div>
+    <p class="ayuda">Lo que pide atención según el seguimiento de MercadoLibre. Tocá una para abrir su panel.</p>
+    <p class="ayuda"><span id="pararevisar-cuando"></span> <button id="pararevisar-actualizar" class="enlace" type="button">Actualizar</button></p>
+    <p id="pararevisar-estado" role="status"></p>
+    <div id="pararevisar-grupos"></div>
+    <p id="pararevisar-notas" class="ayuda"></p>
+  </dialog>
+
   <dialog id="escaner" class="escaner" aria-label="Escanear código de barras">
     <div class="titulo-seccion">
       <h2>Escanear código de barras</h2>
@@ -632,7 +647,8 @@
   <script src="avisos.js?v=4"></script>
   <script src="respuestas.js?v=1"></script>
   <script src="cuadrar.js?v=1"></script>
-  <script src="app.js?v=50"></script>
+  <script src="para-revisar.js?v=1"></script>
+  <script src="app.js?v=51"></script>
   <script src="editor.js?v=6"></script>
 </body>
 </html>

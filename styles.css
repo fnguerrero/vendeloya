@@ -284,8 +284,23 @@ dialog.importml .titulo-seccion h2 { margin: 0; font-size: 1.05rem; }
 .importables img { flex: none; width: 48px; height: 48px; border-radius: var(--radio); object-fit: cover; background: var(--fondo); }
 .importables .item-texto strong { white-space: normal; overflow-wrap: anywhere; }
 #importml-estado:empty { display: none; }
+/* Para revisar: una sección por motivo, cada publicación con su miniatura */
+.accesos { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
+.accesos .boton.ancho { flex: 1 1 140px; width: auto; margin: 0; }
+dialog.pararevisar { width: min(520px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; }
+dialog.pararevisar .titulo-seccion h2 { margin: 0; font-size: 1.05rem; }
+dialog.pararevisar h3 { margin: 16px 0 0; font-size: 1rem; }
+dialog.pararevisar section .ayuda { margin: 2px 0 4px; }
+#pararevisar-estado:empty, #pararevisar-notas:empty { display: none; }
+.revisar-lista { list-style: none; margin: 0; padding: 0; }
+.revisar-lista li { border-top: 1px solid var(--borde); }
+.revisar-item { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.revisar-item img { flex: none; width: 48px; height: 48px; border-radius: var(--radio); object-fit: cover; background: var(--fondo); }
+.revisar-item > span { min-width: 0; overflow-wrap: anywhere; }
+.revisar-item strong, .revisar-item span span { display: block; }
+.revisar-item span span { color: var(--suave); font-size: .85rem; }
+
 /* Ventas: la lista, la ficha de una venta y su conversación */
-#ventas-abrir { margin: 0 0 12px; }
 dialog.ventas { width: min(520px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; }
 dialog.ventas .titulo-seccion h2 { margin: 0; font-size: 1.05rem; }
 dialog.ventas h3 { margin: 16px 0 6px; font-size: 1rem; }

@@ -2117,6 +2117,7 @@ function dibujarHistorial(registros) {
   const buscado = sinAcentos(busqueda.trim());
   const visibles = todos.filter(r => enFiltro(r, filtro) && sinAcentos(r.titulo).includes(buscado));
   pintarTotales(todos);
+  paraRevisar.pintar();   // si está abierto, que muestre lo mismo
   $('historial-vacio').hidden = visibles.length > 0;
   $('historial-vacio').textContent = todos.length
     ? 'No hay nada con ese filtro.'
@@ -2323,6 +2324,22 @@ $('importml').addEventListener('cancel', importador.alCancelar);
 
 $('refrescar-historial').addEventListener('click', () => cargarHistorial({ forzar: true }));
 
+/* ---------- para revisar (la lógica está en para-revisar.js) ---------- */
+
+const paraRevisar = ParaRevisar.crearParaRevisar({
+  $, crear: etiqueta => document.createElement(etiqueta),
+  registros: () => historialVista.registros.filter(r => !ocultos.has(r.id)), seguimiento: () => historialVista.seguimiento,
+  actualizado: () => $('historial-actualizado').textContent, actualizar: () => cargarHistorial({ forzar: true }),
+  abrirPublicacion: r => abrirPublicacion(r)   // el panel se abre encima: al cerrarlo se vuelve a la lista
+});
+$('pararevisar-abrir').addEventListener('click', () => {
+  if (!clave() && !DEMO) { abrirConfig(); return; }
+  paraRevisar.abrir();
+});
+$('pararevisar-cerrar').addEventListener('click', paraRevisar.cerrar);
+$('pararevisar-actualizar').addEventListener('click', paraRevisar.actualizar);
+$('pub').addEventListener('close', paraRevisar.pintar);
+
 /* ---------- ventas y mensajes de post-venta (el diálogo está en ventas.js) ---------- */
 
 const ventasML = VentasML.crearVentas({
@@ -2475,6 +2492,7 @@ $('pub-republicar').addEventListener('click', async () => {
   const r = pub.reg;
   if (!r) return;
   $('pub').close();
+  paraRevisar.cerrar();   // si se llegó desde «Para revisar», que no quede tapando el borrador
   await hacerOtraIgual(r.id, { precio: pub.seg?.precio || r.precio });
 });
 $('pub-copiar').addEventListener('click', async () => {
@@ -3110,7 +3128,7 @@ async function apiDemo(ruta, cuerpo, metodo) {
     const pubs = Object.values(regs).filter(r => r.estado === 'publicada');
     return { consultado: new Date().toISOString(), registros: Object.fromEntries(pubs.map((r, i) => {
       const base = i % 3 === 2 ? { estado: 'vendida', vendidas: 1, disponibles: 0, visitas: 40 + i * 7 }
-                               : { estado: 'activa', vendidas: 0, disponibles: 1, visitas: 12 + i * 7 };
+                               : { estado: 'activa', vendidas: 0, disponibles: 1, visitas: i ? 12 + i * 7 : 46 };
       const a = extra.acciones[r.ml?.id] || {};
       const primero = { ...base, ...(a.estado ? { estado: a.estado } : {}), ...(a.cantidad ? { disponibles: a.cantidad } : {}) };
       const preguntas = extra.preguntas.filter(q => q.registroId === r.id).length;

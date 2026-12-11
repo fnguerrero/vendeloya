@@ -6303,4 +6303,105 @@ await testA('ganancia en el demo: hay calculadas, una sin calcular y una cancela
   assert.deepEqual([...a.ventas, ...b.ventas].map(v => VentasML.gananciaDeVenta(v).estado), ['ok', 'ok', 'falta', 'no-suma']);
 });
 
+/* ---------- para revisar: el código REAL de para-revisar.js ---------- */
+
+const ParaRevisar = createRequire(import.meta.url)('../para-revisar.js');
+const regP = (id, extra = {}) => ({ id, titulo: `Cosa ${id}`, estado: 'publicada', thumb: '', ...extra });
+const segP = (extra = {}) => ({ estado: 'activa', vendidas: 0, disponibles: 1, visitas: 3, preguntas: 0, ...extra });
+const idsDe = r => Object.fromEntries(Object.entries(r.grupos).map(([g, lista]) => [g, lista.map(x => `${x.registro.id}: ${x.detalle}`)]));
+const nada = { preguntas: [], pausadas: [], sinStock: [], sinVentas: [] };
+
+test('para revisar: junta preguntas, pausadas, sin stock y con visitas sin ventas; lo cerrado y los borradores no', () => {
+  const registros = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'].map(id => regP(id)).concat(regP('borrador', { estado: 'borrador' }));
+  const seguimiento = {
+    a: segP({ preguntas: 1 }), b: segP({ preguntas: 3, visitas: 80 }), c: segP({ estado: 'pausada', disponibles: 0, visitas: 200 }),
+    d: segP({ visitas: 29 }), e: segP({ visitas: 30 }), f: segP({ visitas: 90, vendidas: 1 }),
+    g: segP({ estado: 'vendida', disponibles: 0, vendidas: 1, visitas: 90 }), h: segP({ estado: 'finalizada', disponibles: 0, visitas: 90 }),
+    borrador: segP({ preguntas: 5 })
+  };
+  assert.deepEqual(idsDe(ParaRevisar.armarRevision(registros, seguimiento)), {
+    preguntas: ['b: 3 preguntas sin responder', 'a: 1 pregunta sin responder'],
+    pausadas: ['c: Pausada'],
+    sinStock: ['c: Sin unidades disponibles'],
+    sinVentas: ['b: 80 visitas y ninguna venta', 'e: 30 visitas y ninguna venta']
+  });
+});
+
+test('para revisar: con varios talles dice cuáles están pausados o sin stock', () => {
+  const talles = [{ talle: '40', estado: 'activa', disponibles: 2 }, { talle: '41', estado: 'pausada', disponibles: 3 }, { talle: '42', estado: 'vendida', disponibles: 0 }, { talle: '43', estado: 'activa', disponibles: 0 }];
+  const r = ParaRevisar.armarRevision([regP('z'), regP('c')], { z: segP({ vendidas: 1, disponibles: 5, talles }),
+    c: segP({ disponibles: 1, talles: [{ talle: null, estado: 'activa', disponibles: 1 }, { talle: null, estado: 'pausada', disponibles: 0 }] }) });
+  assert.deepEqual(idsDe(r), { ...nada, pausadas: ['z: Pausado: talle 41', 'c: Pausado: 1 de 2 variantes'], sinStock: ['z: Sin stock: talles 42 y 43', 'c: Sin stock: 1 de 2 variantes'] });
+});
+
+test('para revisar: mensajes claros si no hay nada, si falta el seguimiento o si faltan datos', () => {
+  const m = (registros, seguimiento) => ParaRevisar.mensajesDeRevision(ParaRevisar.armarRevision(registros, seguimiento));
+  assert.match(m([regP('b', { estado: 'borrador' })], {}).estado, /No hay publicaciones publicadas/);
+  assert.match(m([regP('a'), regP('b')], {}).estado, /Falta el seguimiento/);
+  assert.deepEqual(m([regP('a')], { a: segP() }), { estado: 'No hay nada para revisar: todo al día.', notas: '' });
+  assert.deepEqual(m([regP('a'), regP('b'), regP('c')], { a: segP({ preguntas: null, visitas: null }), b: segP({ visitas: null }) }), {
+    estado: 'En lo que se pudo revisar no hay nada pendiente.',
+    notas: '1 publicación quedó sin seguimiento: no se pudo revisar. No se pudieron consultar las preguntas. 2 activas no tienen dato de visitas.'
+  });
+  assert.equal(m([regP('a')], { a: segP({ preguntas: 2 }) }).estado, '', 'habiendo lista, no hay cartel');
+});
+
+/** El diálogo real con un DOM mínimo. */
+function montarParaRevisar({ registros = [], seguimiento = {}, actualizar = async () => {} } = {}) {
+  const els = new Map();
+  const crear = tag => ({ tag, hijos: [], textContent: '', className: '', hidden: false, disabled: false, replaceChildren(...h) { this.hijos = h; }, append(...h) { this.hijos.push(...h); } });
+  const $ = id => { if (!els.has(id)) els.set(id, Object.assign(crear('x'), { open: false, showModal() { this.open = true; }, close() { this.open = false; } })); return els.get(id); };
+  const estado = { registros, seguimiento };
+  const abiertos = [];
+  const d = ParaRevisar.crearParaRevisar({ $, crear, registros: () => estado.registros, seguimiento: () => estado.seguimiento,
+    actualizado: () => 'recién actualizado', actualizar: () => actualizar(estado), abrirPublicacion: r => abiertos.push(r) });
+  const secciones = () => $('pararevisar-grupos').hijos.map(s => [s.hijos[0].textContent, s.hijos[2].hijos.map(li => li.hijos[0].hijos[1].hijos[0].textContent)]);
+  const boton = (seccion, i) => $('pararevisar-grupos').hijos[seccion].hijos[2].hijos[i].hijos[0];
+  return { d, $, estado, abiertos, secciones, boton };
+}
+
+await testA('para revisar (pantalla): cada una abre su panel y la lista queda detrás; al volver muestra lo último', async () => {
+  const registros = [regP('a'), regP('b')];
+  const m = montarParaRevisar({ registros, seguimiento: { a: segP({ preguntas: 1 }), b: segP({ estado: 'pausada' }) } });
+  m.d.pintar();
+  assert.equal(m.$('pararevisar-grupos').hijos.length, 0, 'cerrado no dibuja');
+  m.d.abrir();
+  assert.deepEqual(m.secciones(), [['Preguntas sin responder (1)', ['Cosa a']], ['Pausadas (1)', ['Cosa b']]]);
+  m.boton(0, 0).onclick();
+  assert.deepEqual([m.abiertos, m.$('pararevisar').open], [[registros[0]], true]);
+  m.estado.seguimiento = { a: segP(), b: segP() };
+  m.d.pintar();
+  assert.deepEqual([m.secciones(), m.$('pararevisar-estado').textContent], [[], 'No hay nada para revisar: todo al día.']);
+  assert.equal(m.$('pararevisar-cuando').textContent, 'recién actualizado');
+});
+
+await testA('para revisar (pantalla): «Actualizar» pide el seguimiento una vez y aguanta que falle', async () => {
+  let pedidos = 0, soltar;
+  const m = montarParaRevisar({ registros: [regP('a')], actualizar: async estado => { pedidos++; await new Promise(r => { soltar = r; }); estado.seguimiento = { a: segP({ preguntas: 2 }) }; } });
+  m.d.abrir();
+  assert.match(m.$('pararevisar-estado').textContent, /Falta el seguimiento/);
+  const uno = m.d.actualizar();
+  m.d.actualizar();
+  assert.deepEqual([pedidos, m.$('pararevisar-actualizar').disabled, m.$('pararevisar-estado').textContent], [1, true, 'Preguntándole a MercadoLibre…']);
+  soltar();
+  await uno;
+  assert.deepEqual([m.secciones().length, m.$('pararevisar-actualizar').disabled], [1, false]);
+
+  const caido = montarParaRevisar({ registros: [regP('a')], actualizar: async () => { throw new Error('sin red'); } });
+  caido.d.abrir();
+  await caido.d.actualizar();
+  assert.match(caido.$('pararevisar-estado').textContent, /Falta el seguimiento/);
+});
+
+test('para revisar está cableado: se redibuja con el historial y al cerrar el panel, y republicar la cierra', () => {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const fuente = readFileSync(new URL('../para-revisar.js', import.meta.url), 'utf8');
+  for (const id of new Set([...fuente.matchAll(/\$\('(pararevisar[\w-]*)'/g)].map(m => m[1]).concat('pararevisar-abrir'))) assert.equal(html.split(`id="${id}"`).length, 2, `id ${id} una sola vez`);
+  assert.ok(html.indexOf('src="para-revisar.js') > 0 && html.indexOf('src="para-revisar.js') < html.indexOf('src="app.js'));
+  assert.doesNotMatch(fuente, /\bfetch\(|api\(/, 'no pide nada por su cuenta');
+  assert.match(fuenteApp, /\$\('pub'\)\.addEventListener\('close', paraRevisar\.pintar\);/);
+  assert.match(fuenteApp, /paraRevisar\.pintar\(\);/);
+  assert.match(fuenteApp, /\$\('pub'\)\.close\(\);\r?\n\s*paraRevisar\.cerrar\(\);[^\n]*\r?\n\s*await hacerOtraIgual/);
+});
+
 console.log(`\n${n} tests en verde`);

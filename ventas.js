@@ -298,6 +298,35 @@
       return cargar(0);
     }
 
+    /** Se tocó un aviso: abre esa venta (o la compra, si son varias juntas). La busca en las últimas páginas. */
+    async function abrirEn(id) {
+      const buscada = String(id || '');
+      if (!/^\d{1,25}$/.test(buscada)) return;
+      if (enviando) { $('ventas').showModal(); esperarEnvio(); return; }
+      if ($('ventas').open && actual?.conversacion === buscada) return leyendo ? undefined : leerMensajes();
+      const mia = ++vuelta;
+      vueltaCharla++;
+      ventas = [];
+      siguiente = null;
+      reintentar = null;
+      cargando = false;
+      leyendo = false;
+      actual = null;
+      aConfirmar = null;
+      $('ventas').showModal();
+      let desde = 0;
+      for (let pagina = 0; pagina < 3 && desde !== null; pagina++) {
+        await cargar(desde);
+        if (mia !== vuelta || actual) return;   // mientras tanto la cerraron o tocaron otra
+        const venta = ventas.find(v => v.conversacion === buscada || v.id === buscada);
+        if (venta) return abrirVenta(venta);
+        if (reintentar !== null) return;        // no se pudo leer: quedan el motivo y «Reintentar»
+        desde = siguiente;
+      }
+      errorLista = 'No encontré la venta del aviso entre las últimas. Miralas en MercadoLibre.';
+      pintar();
+    }
+
     function verMas() {
       const desde = reintentar ?? siguiente;
       if (desde !== null) return cargar(desde);
@@ -427,7 +456,7 @@
       vueltaCharla++;
     }
 
-    return { abrir, verMas, abrirVenta, actualizarMensajes, volver, escribir, revisar, editar, enviar, verRegistro, cerrar, alCancelar };
+    return { abrir, abrirEn, verMas, abrirVenta, actualizarMensajes, volver, escribir, revisar, editar, enviar, verRegistro, cerrar, alCancelar };
   }
 
   /**

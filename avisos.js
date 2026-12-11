@@ -1,5 +1,5 @@
-/* "Aviso de preguntas nuevas", del lado de la app: activar y desactivar las notificaciones en ESTE dispositivo y
-   abrir las preguntas al tocar una. Vive aparte de app.js para poder probar el código REAL con un navegador de mentira
+/* Los avisos, del lado de la app: activar y desactivar las notificaciones en ESTE dispositivo, elegir de qué avisar
+   (preguntas, ventas, mensajes) y abrir lo que corresponde al tocar una. Vive aparte de app.js para poder probar el código REAL con un navegador de mentira
    (worker/test.mjs): todo lo que toca entra por `d`. Se carga en el navegador como `AvisosVY` y en los tests con
    require. El permiso se pide solo al tocar «Activar avisos». */
 (function (raiz) {
@@ -9,13 +9,15 @@
     sinSoporte: 'Este navegador no permite recibir avisos. En iPhone o iPad, primero instalá la app (Compartir → Agregar a inicio) y abrila desde ese ícono.',
     bloqueado: 'Los avisos están bloqueados para esta app. Habilitá las notificaciones en los permisos del sitio (el ícono junto a la dirección, o los Ajustes del teléfono) y volvé a abrir esta pantalla.',
     sinClave: 'Primero cargá la clave de la app, acá abajo.',
-    activos: 'Los avisos están activados en este dispositivo. Las preguntas nuevas se revisan cada 10 minutos.',
-    fallando: 'Los avisos están activados en este dispositivo, pero la última revisión de preguntas falló, así que puede que no te lleguen. Motivo: ',
-    inactivos: 'Recibí una notificación en este dispositivo cuando entra una pregunta sin responder.',
+    activos: 'Los avisos están activados en este dispositivo. Lo que tildes acá abajo se revisa cada 10 minutos.',
+    fallando: 'Los avisos están activados en este dispositivo, pero la última revisión falló, así que puede que no te lleguen. Motivo: ',
+    inactivos: 'Recibí una notificación en este dispositivo cuando entra una pregunta sin responder, una venta o un mensaje de post-venta.',
     sinPermiso: 'No diste el permiso, así que no se activó nada.',
     demo: 'Modo demo: no se pide permiso ni se anota este dispositivo.'
   };
   const ESPERA_SW = 10000;
+  const TIPOS = ['preguntas', 'ventas', 'mensajes'];
+  const todos = () => ({ preguntas: true, ventas: true, mensajes: true });
 
   const aB64u = datos => btoa(String.fromCharCode(...new Uint8Array(datos))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   const deB64u = t => Uint8Array.from(atob(t.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
@@ -28,7 +30,8 @@
     const { $, api, demo, hayClave, navegador, ventana } = d;
     let ocupado = false;
     let demoActivos = false;
-    let fallo = '';   // por qué falló la última revisión de preguntas: lo cuenta el Worker junto con la clave
+    let fallo = '';   // por qué falló la última revisión: lo cuenta el Worker junto con la clave
+    let tipos = null; // de qué se avisa en este dispositivo, según el Worker (null = todavía no se sabe)
     let fila = Promise.resolve();   // de a una: una sincronización en vuelo no puede volver a anotar lo que se está desactivando
 
     const enFila = fn => { const r = fila.then(fn); fila = r.catch(() => {}); return r; };
@@ -46,6 +49,11 @@
       $('avisos-desactivar').hidden = !activos;
       $('avisos-probar').hidden = !activos;
       for (const id of ['avisos-activar', 'avisos-desactivar', 'avisos-probar']) $(id).disabled = ocupado;
+      $('avisos-tipos').hidden = !activos || !tipos;
+      for (const t of TIPOS) {
+        $(`avisos-tipo-${t}`).checked = !!tipos?.[t];
+        $(`avisos-tipo-${t}`).disabled = ocupado;
+      }
     }
 
     async function suscripcionActual() {
@@ -84,7 +92,7 @@
 
     function activar() {
       return accion(async () => {
-        if (demo) { demoActivos = true; mensaje('Modo demo: así se ve con los avisos activados.'); return; }
+        if (demo) { demoActivos = true; tipos = todos(); mensaje('Modo demo: así se ve con los avisos activados.'); return; }
         if (!soporta() || !hayClave()) return;
         // Primero el permiso, sin nada que esperar antes: el navegador solo lo muestra pegado al toque del botón.
         const respuesta = await ventana.Notification.requestPermission();
@@ -96,7 +104,7 @@
           let sub = await registro.pushManager.getSubscription();
           if (sub && !mismaClave(sub, clave)) { await sub.unsubscribe(); sub = null; }
           sub = sub || await registro.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: deB64u(clave) });
-          try { await api('/api/avisos/suscribir', sub.toJSON()); }
+          try { tipos = (await api('/api/avisos/suscribir', { ...sub.toJSON(), tipos: todos() })).tipos || todos(); }
           catch (e) { await sub.unsubscribe().catch(() => {}); throw new Error(`No se pudieron activar los avisos: ${e.message}`); }
         });
         mensaje('Listo: avisos activados. Probalos con «Mandar aviso de prueba».');
@@ -105,15 +113,32 @@
 
     function desactivar() {
       return accion(async () => {
-        if (demo) { demoActivos = false; mensaje('Modo demo: avisos desactivados.'); return; }
+        if (demo) { demoActivos = false; tipos = null; mensaje('Modo demo: avisos desactivados.'); return; }
         await enFila(async () => {
           const sub = await suscripcionActual();
           if (!sub) return;
           // Si el Worker no contesta igual se corta acá: el servicio de push da de baja la dirección y el Worker la borra.
           try { await api('/api/avisos/desuscribir', { endpoint: sub.endpoint }); } catch { /* ver arriba */ }
           await sub.unsubscribe();
+          tipos = null;
         });
         mensaje('Avisos desactivados en este dispositivo.');
+      });
+    }
+
+    /** Se tildó o destildó un tipo: va al Worker lo que muestran las casillas. Si no se puede, vuelven a como estaban. */
+    function elegirTipos() {
+      const elegidos = Object.fromEntries(TIPOS.map(t => [t, !!$(`avisos-tipo-${t}`).checked]));
+      if (ocupado) return pintar();
+      return accion(async () => {
+        if (demo) { tipos = elegidos; mensaje('Modo demo: no se guarda nada.'); return; }
+        await enFila(async () => {
+          const sub = await suscripcionActual();
+          if (!sub) return;
+          try { tipos = (await api('/api/avisos/suscribir', { ...sub.toJSON(), tipos: elegidos })).tipos || elegidos; }
+          catch (e) { throw new Error(`No se pudo guardar el cambio: ${e.message}`); }
+          mensaje('Guardado.');
+        });
       });
     }
 
@@ -142,7 +167,7 @@
         const { clave, fallo: motivo } = await api('/api/avisos/clave');
         fallo = motivo || '';
         if (!mismaClave(sub, clave)) { await sub.unsubscribe(); return; }
-        await api('/api/avisos/suscribir', sub.toJSON());
+        tipos = (await api('/api/avisos/suscribir', sub.toJSON())).tipos || tipos;
       }).catch(() => {});   // sin señal o con la clave mal: se intenta la próxima
     }
 
@@ -159,19 +184,21 @@
       return enFila(async () => { await (await suscripcionActual())?.unsubscribe(); }).catch(() => {});
     }
 
-    return { activar, desactivar, probar, sincronizar, alAbrirAjustes, alCerrarSesion, pintar };
+    return { activar, desactivar, probar, elegirTipos, sincronizar, alAbrirAjustes, alCerrarSesion, pintar };
   }
 
   /* ---------- al tocar un aviso ---------- */
 
-  /** ?preguntas=<registro> → { registroId, resto (lo demás de la dirección) }; null si no viene de un aviso. */
+  /** ?preguntas=<registro> → { registroId, resto (lo demás de la dirección) }; ?venta=<id> → { venta, resto };
+   *  null si no viene de un aviso. */
   function destinoDeAviso(busqueda) {
     const q = new URLSearchParams(busqueda);
-    if (!q.has('preguntas')) return null;
-    const registroId = q.get('preguntas') || '';
-    q.delete('preguntas');
+    const clave = q.has('venta') ? 'venta' : q.has('preguntas') ? 'preguntas' : null;
+    if (!clave) return null;
+    const valor = q.get(clave) || '';
+    q.delete(clave);
     const resto = q.toString();
-    return { registroId, resto: resto ? `?${resto}` : '' };
+    return { ...(clave === 'venta' ? { venta: valor } : { registroId: valor }), resto: resto ? `?${resto}` : '' };
   }
 
   /** `d`: $, pub (el estado del panel), toast, abrirPublicacion, cargarPreguntasDe, sinGuardar(), registros(). */

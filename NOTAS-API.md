@@ -55,6 +55,12 @@ La doc bloquea fetchers con 403; se baja con `curl -A "Mozilla/5.0 ..."`.
 - Con Mercado Envíos, MercadoLibre puede exigir que la conversación se inicie con la guía de acciones (`/messages/action_guide/...`): no está hecho; en ese caso se muestra el motivo que devuelva.
 - Permisos: «Venta y envíos de un producto» (ventas) y «Comunicaciones pre y post venta» (mensajes).
 
+## Avisos de ventas y mensajes (cron)
+**Sin validar contra la cuenta real**: solo ML simulado en `worker/test.mjs`.
+- `GET /messages/unread?role=seller&tag=post_sale` (documentado, 11/12/2026) → `{ user_id, results: [{ resource: "/packs/{id}/sellers/{id}", count }] }`. Solo lectura; `role` es obligatorio.
+- La conversación se lee con `mark_as_read=false` (documentado: sin eso el GET la marca como leída). Se da por cierto que los mensajes vienen del más nuevo al más viejo (así está el ejemplo de la documentación): se miran los 20 primeros.
+- Venta nueva: `status: "paid"` en `/orders/search?sort=date_desc&limit=50`, con `date_closed` (o `date_created`) posterior a la activación.
+
 ## Precio
 - `GET /sites/MLA/search?q=` da **403 sin token** (probado). Falta probarlo con token. Si sigue cerrado, el precio lo estima la IA.
 - `/products/search` también da 403.

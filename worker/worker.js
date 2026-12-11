@@ -33,8 +33,9 @@
      POST /api/avisos/desuscribir         lo saca
      POST /api/avisos/prueba              le manda un aviso de prueba
 
-   Cron (cada 10 minutos, ver wrangler.toml): si hay algún dispositivo anotado, mira las preguntas sin responder
-   y avisa las nuevas, una sola vez cada una.
+   Cron (cada 10 minutos, ver wrangler.toml): si hay algún dispositivo anotado, mira según lo que cada uno eligió las
+   preguntas sin responder, las ventas y los mensajes de post-venta (sin marcarlos como leídos) y avisa lo nuevo,
+   una sola vez cada cosa.
 
    Todo /api/* pide el header x-clave = APP_SECRET. El Origin solo no
    alcanza: cualquiera lo falsifica con curl, y esta app publica en la
@@ -1047,7 +1048,7 @@ async function importar(env, cuerpo) {
   return { importadas, yaEstaban, fallaron, pendientes, sinDescripcion: sinDescripcion.filter(id => r.agregados.includes(id)) };
 }
 
-/* ---------- aviso de preguntas nuevas (el cron) ---------- */
+/* ---------- avisos de preguntas, ventas y mensajes nuevos (el cron) ---------- */
 
 /** ¿Puede el cron consultar a MercadoLibre ahora? Cuándo renueva está explicado en avisos.js. */
 async function tokenParaElCron(env) {
@@ -1076,22 +1077,106 @@ async function datosDeItems(env, ids) {
   return datos;
 }
 
-async function revisarPreguntasNuevas(env) {
-  // Sin dispositivos anotados no se le pide nada a MercadoLibre (ni se toca el token).
-  const dispositivos = await avisos.suscripciones(env);
-  if (!dispositivos.length) return;
-  const vapid = await avisos.vapidGuardado(env);
-  if (!vapid || !(await tokenParaElCron(env))) return;
+/** Las preguntas sin responder que no se avisaron. Devuelve cuántas se avisaron. */
+async function novedadesDePreguntas(env, dispositivos, vapid, max) {
   const { preguntas: lista } = await preguntasSinResponder(env);
-  await avisos.anotarRevision(env, '');
-  const nuevas = await avisos.sinAvisar(env, lista);
-  if (!nuevas.length) return;
+  const nuevas = await avisos.sinAvisar(env, lista, max);
+  if (!nuevas.length) return { avisadas: 0, muertas: [] };
   const items = await datosDeItems(env, [...new Set(nuevas.map(q => q.item_id).filter(Boolean))]);
-  const r = await avisos.avisar(env, dispositivos, vapid, nuevas.map(q => {
+  return avisos.avisar(env, dispositivos, vapid, nuevas.map(q => {
     const item = items.get(q.item_id);
     return { id: q.id, aviso: avisos.avisoDePregunta(q, item?.titulo, item?.registroId) };
   }));
-  if (r.avisadas) await env.KV.delete('seguimiento');   // que al abrir la app el historial ya las cuente
+}
+
+/** Las ventas pagadas desde que se activó el aviso. Un solo pedido a MercadoLibre. */
+async function novedadesDeVentas(env, dispositivos, vapid, max) {
+  const estado = await avisos.estadoDe(env, 'ventas');
+  if (!estado) { await avisos.guardarEstado(env, 'ventas', avisos.estadoNuevo()); return { avisadas: 0, muertas: [] }; }
+  const usuarioId = await idDeCuenta(env);
+  const { datos } = await ml(env, `/orders/search?seller=${encodeURIComponent(usuarioId)}&sort=date_desc&offset=0&limit=50`);
+  const nuevas = avisos.ventasNuevas(estado, datos?.results).slice(0, max);
+  if (!nuevas.length) return { avisadas: 0, muertas: [] };
+  return avisos.avisar(env, dispositivos, vapid, nuevas.map(v => ({ id: v.id, aviso: avisos.avisoDeVenta(v) })),
+    ids => avisos.reintentar(() => avisos.guardarEstado(env, 'ventas', { ...estado, ids: [...estado.ids, ...ids] }), 'las ventas avisadas'));
+}
+
+/** Los mensajes nuevos de quien compra. Todo se lee con mark_as_read=false: nada queda como leído. */
+async function novedadesDeMensajes(env, dispositivos, vapid, max) {
+  const estado = await avisos.estadoDe(env, 'mensajes');
+  if (!estado) { await avisos.guardarEstado(env, 'mensajes', avisos.estadoNuevo()); return { avisadas: 0, muertas: [] }; }
+  const usuarioId = await idDeCuenta(env);
+  const { datos } = await ml(env, '/messages/unread?role=seller&tag=post_sale');
+  const sinLeer = avisos.conversacionesSinLeer(datos);
+  const ya = new Set(estado.ids);
+  const desde = Date.parse(estado.desde);
+  // De las que ya no están sin leer no se guarda la cuenta: si vuelven a aparecer, cambiaron.
+  const cuentas = Object.fromEntries(sinLeer.filter(c => estado.cuentas?.[c.id] !== undefined).map(c => [c.id, estado.cuentas[c.id]]));
+  const pendientes = [];   // [{ id, aviso, cantidad, mensajes }]
+  const elegidas = avisos.conversacionesALeer(estado, sinLeer, Math.floor(Date.now() / 600000));
+  let fallas = 0, ultima = null;
+  for (const c of elegidas) {
+    try {
+      const { datos: charla } = await ml(env, `/messages/packs/${c.id}/sellers/${encodeURIComponent(usuarioId)}?tag=post_sale&mark_as_read=false&limit=20&offset=0`);
+      const mensajes = (charla?.messages || []).map(m => fichaMensaje(m, usuarioId))
+        .filter(m => m.id && !m.mio && !m.moderado && !ya.has(m.id) && Date.parse(m.fecha) >= desde).map(m => m.id);
+      if (mensajes.length && pendientes.length < max) pendientes.push({ id: c.id, aviso: avisos.avisoDeMensaje(c.id), cantidad: c.cantidad, mensajes });
+      else if (!mensajes.length) cuentas[c.id] = c.cantidad;
+    } catch (e) { fallas++; ultima = e; }
+  }
+  const anotar = (hechas) => {
+    const entregadas = pendientes.filter(p => hechas.includes(p.id));
+    for (const p of entregadas) cuentas[p.id] = p.cantidad;
+    const nuevo = { desde: estado.desde, ids: [...estado.ids, ...entregadas.flatMap(p => p.mensajes)],
+      cuentas: Object.fromEntries(sinLeer.filter(c => cuentas[c.id] !== undefined).map(c => [c.id, cuentas[c.id]])) };
+    // Se escribe solo si algo cambió.
+    if (JSON.stringify({ ...estado, cuentas: estado.cuentas || {} }) === JSON.stringify(nuevo)) return true;
+    return avisos.reintentar(() => avisos.guardarEstado(env, 'mensajes', nuevo), 'los mensajes avisados');
+  };
+  const r = pendientes.length ? await avisos.avisar(env, dispositivos, vapid, pendientes, anotar) : { avisadas: 0, muertas: [] };
+  if (!r.avisadas) await anotar([]);
+  if (fallas && fallas === elegidas.length) throw ultima;
+  return r;
+}
+
+/* Lo que se le cuenta a Ajustes si una revisión falla. En ventas y mensajes la respuesta de MercadoLibre puede nombrar a
+   quien compró: ahí va un texto propio, nunca el suyo. */
+const REVISIONES = [
+  { tipo: 'ventas', revisar: novedadesDeVentas, falla: e => motivoPrivado(e, 'ventas', 'las ventas') },
+  { tipo: 'mensajes', revisar: novedadesDeMensajes, falla: e => motivoPrivado(e, 'leer', 'los mensajes') },
+  { tipo: 'preguntas', revisar: novedadesDePreguntas, falla: e => e }
+];
+
+function motivoPrivado(e, que, cosa) {
+  const explicado = errorDeVentas(e, que);
+  if (explicado !== e || e.status === 409) return explicado;
+  return Object.assign(new Error(`No se pudieron revisar ${cosa} (${e.status ? `MercadoLibre contestó ${e.status}` : 'sin respuesta'}).`), { status: e.status });
+}
+
+async function revisarNovedades(env) {
+  // Sin dispositivos anotados no se le pide nada a MercadoLibre (ni se toca el token).
+  let dispositivos = await avisos.suscripciones(env);
+  const alguien = REVISIONES.filter(r => dispositivos.some(d => avisos.tiposDe(d)[r.tipo]));
+  if (!alguien.length) return;
+  const vapid = await avisos.vapidGuardado(env);
+  if (!vapid || !(await tokenParaElCron(env))) return;
+  let quedan = avisos.MAX_ENVIOS_POR_VUELTA;
+  let avisadas = 0;
+  const fallas = [];
+  for (const { tipo, revisar: revisarTipo, falla } of alguien) {
+    const destinos = dispositivos.filter(d => avisos.tiposDe(d)[tipo]);
+    if (!destinos.length) continue;
+    try {
+      const max = Math.min(avisos.MAX_AVISOS_POR_VUELTA, Math.floor(quedan / destinos.length));
+      const r = await revisarTipo(env, destinos, vapid, max);
+      quedan -= r.envios || 0;
+      avisadas += r.avisadas;
+      dispositivos = dispositivos.filter(d => !r.muertas.includes(d.endpoint));
+    } catch (e) { fallas.push(falla(e)); }
+  }
+  if (avisadas) await env.KV.delete('seguimiento');   // que al abrir la app el historial ya lo cuente
+  if (fallas.length) throw Object.assign(new Error(fallas.map(f => f.message).join(' ')), { status: fallas[0].status });
+  await avisos.anotarRevision(env, '');
 }
 
 /* ---------- ventas y mensajes de post-venta ----------
@@ -1186,7 +1271,7 @@ async function enviarMensaje(env, ventaId, cuerpo) {
 
 export default {
   async scheduled(evento, env) {
-    try { await revisarPreguntasNuevas(env); }
+    try { await revisarNovedades(env); }
     catch (e) {
       console.log('avisos', e.status || 500, e.message);
       // Que Ajustes no los dé por andando: se guarda el motivo hasta que una revisión vuelva a salir bien.

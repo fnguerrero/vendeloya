@@ -453,6 +453,10 @@ body.revisando main { max-width: 760px; }
 dialog.config { width: min(480px, calc(100vw - 32px)); }
 dialog.config h3 { margin: 18px 0 4px; font-size: 1rem; }
 dialog.config .titulo-seccion h2 { margin: 0; }
+.avisos-tipos { border: 1px solid var(--borde); border-radius: var(--radio); margin: 8px 0 0; padding: 6px 12px 8px; }
+.avisos-tipos legend { font-size: .85rem; font-weight: 800; padding: 0 4px; }
+.avisos-tipos label { display: flex; align-items: center; gap: 10px; min-height: 36px; }
+.avisos-tipos input { width: 20px; height: 20px; flex: none; }
 
 /* =========================================================
    Revisión en tres columnas (v4): sin scroll de página en la compu.

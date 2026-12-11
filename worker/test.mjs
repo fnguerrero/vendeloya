@@ -3821,7 +3821,7 @@ test('ventas está cableado: index.html, app.js y sw.js', () => {
   assert.ok(usados.length >= 20);
   for (const id of [...usados, 'ventas-abrir']) assert.equal(html.split(`id="${id}"`).length, 2, `id ${id} una sola vez`);
   assert.ok(html.indexOf('src="ventas.js') > 0 && html.indexOf('src="ventas.js') < html.indexOf('src="app.js'));
-  assert.ok(sw.includes("'ventas.js?v=3'"));
+  assert.match(sw, /'ventas\.js\?v=\d+'/);
   for (const [id, evento, fn] of [['ventas-mas', 'click', 'verMas'], ['ventas-volver', 'click', 'volver'], ['ventas-registro', 'click', 'verRegistro'], ['ventas-mensajes-actualizar', 'click', 'actualizarMensajes'],
     ['ventas-texto', 'input', 'escribir'], ['ventas-revisar', 'click', 'revisar'], ['ventas-editar', 'click', 'editar'], ['ventas-enviar', 'click', 'enviar'], ['ventas-cerrar', 'click', 'cerrar'], ['ventas', 'cancel', 'alCancelar']]) {
     assert.ok(fuenteApp.includes(`$('${id}').addEventListener('${evento}', ventasML.${fn});`), id);
@@ -4299,7 +4299,7 @@ await testA('sw.js: muestra el aviso (también si llega ilegible) y al tocarlo a
   assert.deepEqual([sw.mostradas[0].titulo, sw.mostradas[0].body, sw.mostradas[0].tag, sw.mostradas[0].data.registroId], ['Taladro', 'Pregunta nueva: ¿hay?', 'pregunta-1', 'reg-1']);
   await sw.disparar('push', { data: { json: () => { throw new Error('no es JSON'); } } });
   await sw.disparar('push', { data: null });
-  assert.deepEqual(sw.mostradas.slice(1).map(m => [m.titulo, m.body]), Array(2).fill(['VendeloYa', 'Tenés una pregunta sin responder.']));
+  assert.deepEqual(sw.mostradas.slice(1).map(m => [m.titulo, m.body]), Array(2).fill(['VendeloYa', 'Tenés novedades en tu cuenta.']));
   await sw.tocar({ registroId: 'reg-1' });
   await sw.tocar({ registroId: '' });
   await sw.tocar({ prueba: true });
@@ -4346,7 +4346,7 @@ await testA('avisos (Ajustes): el permiso se pide solo al tocar Activar, antes q
   m.d.activar();
   await activando;
   assert.deepEqual(m.pasos, ['permiso', '/api/avisos/clave', 'suscribe', '/api/avisos/suscribir']);
-  assert.deepEqual(m.llamadas[1].cuerpo, { endpoint: 'https://fcm.googleapis.com/fcm/send/x', keys: { p256dh: 'p', auth: 'a' } });
+  assert.deepEqual(m.llamadas[1].cuerpo, { endpoint: 'https://fcm.googleapis.com/fcm/send/x', keys: { p256dh: 'p', auth: 'a' }, tipos: { preguntas: true, ventas: true, mensajes: true } });
   assert.deepEqual(m.botones(), ['desactivar', 'probar']);
   assert.match(m.estado(), /activados en este dispositivo/);
   assert.match(m.mensaje(), /Listo/);
@@ -4394,7 +4394,7 @@ await testA('avisos (Ajustes): si la revisión de preguntas viene fallando lo di
   const m = montarAvisos({ permiso: 'granted', suscripta: b64(Buffer.alloc(65, 4)) });
   m.servidor.fallo = 'MercadoLibre no dio el token: invalid_grant';
   await m.d.alAbrirAjustes();
-  assert.match(m.estado(), /activados en este dispositivo, pero la última revisión de preguntas falló.*invalid_grant/);
+  assert.match(m.estado(), /activados en este dispositivo, pero la última revisión falló.*invalid_grant/);
   assert.deepEqual(m.botones(), ['desactivar', 'probar']);
   m.servidor.fallo = '';
   await m.d.alAbrirAjustes();
@@ -4402,7 +4402,7 @@ await testA('avisos (Ajustes): si la revisión de preguntas viene fallando lo di
   const nuevo = montarAvisos();
   nuevo.servidor.fallo = 'La cuenta de MercadoLibre no está conectada.';
   await nuevo.d.activar();
-  assert.match(nuevo.estado(), /pero la última revisión de preguntas falló.*no está conectada/);
+  assert.match(nuevo.estado(), /pero la última revisión falló.*no está conectada/);
 });
 
 await testA('avisos (Ajustes): fallas y estados viejos no dejan el dispositivo a medias', async () => {
@@ -6411,6 +6411,228 @@ test('para revisar está cableado: se redibuja con el historial y al cerrar el p
   assert.match(fuenteApp, /\$\('pub'\)\.addEventListener\('close', paraRevisar\.pintar\);/);
   assert.match(fuenteApp, /paraRevisar\.pintar\(\);/);
   assert.match(fuenteApp, /\$\('pub'\)\.close\(\);\r?\n\s*paraRevisar\.cerrar\(\);[^\n]*\r?\n\s*await hacerOtraIgual/);
+});
+
+/* ---------- avisos de ventas y de mensajes de post-venta ---------- */
+
+const hace = min => new Date(Date.now() - min * 60e3).toISOString();
+const dentro = min => new Date(Date.now() + min * 60e3).toISOString();
+const TODOS = { preguntas: true, ventas: true, mensajes: true };
+const conTipos = (s, tipos) => ({ ...s.cuerpo, tipos });
+const ordenAviso = (id, extra = {}) => ({ id, status: 'paid', date_created: dentro(1), date_closed: dentro(1), total_amount: 45000,
+  order_items: [{ quantity: 1, item: { id: 'MLA1', title: 'Taladro percutor' } }],
+  buyer: { id: 777, nickname: 'COMPRADORSECRETO', first_name: 'Nombresecreto', phone: { number: '1155550000' } }, ...extra });
+const mensajeAviso = (id, extra = {}) => ({ id, from: { user_id: 777 }, text: 'Vivo en Calle Secreta 123, mi tel es 1155550000', message_date: { created: dentro(1) }, ...extra });
+
+/** MercadoLibre de mentira para ventas y mensajes: `m` se puede ir cambiando entre vueltas. */
+function mlNovedades(m) {
+  return ruta => {
+    if (ruta.startsWith('/orders/search')) return m.fallaVentas || { status: 200, cuerpo: { results: m.ordenes || [] } };
+    if (ruta.startsWith('/messages/unread')) return m.fallaSinLeer || { status: 200, cuerpo: { user_id: 1, results: Object.entries(m.charlas || {}).map(([id, c]) => ({ resource: `/packs/${id}/sellers/1`, count: c.length })) } };
+    const c = /^\/messages\/packs\/(\d+)\/sellers\/1\?/.exec(ruta);
+    if (c) return { status: 200, cuerpo: { messages: m.charlas[c[1]] || [] } };
+    return null;
+  };
+}
+const textosEnviados = (r, s) => r.enviados.filter(e => e.url === s.endpoint).map(e => JSON.parse(descifrar(e.init.body, s)));
+const nadaPrivado = (texto, que) => assert.doesNotMatch(texto, /SECRETO|secreto(?!")|Secreta|1155550000/i, que);
+
+await testA('avisos (tipos): al activar se anota desde cuándo; lo anotado antes sigue solo con preguntas; reabrir no cambia la elección', async () => {
+  const viejo = suscriptor(1), nuevo = suscriptor(2);
+  await conAvisos({}, async ({ kv, llamar }) => {
+    await llamar('/api/avisos/clave');
+    let r = await llamar('/api/avisos/suscribir', viejo.cuerpo);
+    assert.deepEqual(r.tipos, { preguntas: true, ventas: false, mensajes: false });
+    assert.ok(!kv.datos.has('push:ventas') && !kv.datos.has('push:mensajes'));
+    r = await llamar('/api/avisos/suscribir', conTipos(nuevo, TODOS));
+    assert.deepEqual(r.tipos, TODOS);
+    const desde = Date.parse(leerKV(kv, 'push:ventas').desde);
+    assert.ok(Math.abs(Date.now() - desde) < 5000);
+    assert.ok(kv.datos.has('push:mensajes'));
+    kv.escrituras.length = 0;
+    r = await llamar('/api/avisos/suscribir', nuevo.cuerpo);   // el «sigo acá» de cada apertura, sin tipos
+    assert.deepEqual([r.tipos, kv.escrituras], [TODOS, []]);
+    // destildar ventas en el único que las quería y volver a tildar: arranca de nuevo desde ahora
+    await llamar('/api/avisos/suscribir', conTipos(nuevo, { ...TODOS, ventas: false }));
+    await kv.put('push:ventas', JSON.stringify({ desde: '2020-01-01T00:00:00Z', ids: ['5'] }));
+    kv.escrituras.length = 0;
+    await llamar('/api/avisos/suscribir', conTipos(nuevo, TODOS));
+    assert.ok(Date.parse(leerKV(kv, 'push:ventas').desde) > desde - 1);
+    assert.deepEqual(kv.escrituras.map(e => e.k).sort(), ['push:subs', 'push:ventas']);
+    // un segundo dispositivo con ventas no corre el arranque
+    await kv.put('push:ventas', JSON.stringify({ desde: '2026-01-01T00:00:00Z', ids: ['5'] }));
+    await llamar('/api/avisos/suscribir', conTipos(viejo, TODOS));
+    assert.deepEqual(leerKV(kv, 'push:ventas'), { desde: '2026-01-01T00:00:00Z', ids: ['5'] });
+  });
+});
+
+await testA('cron (ventas): avisa una vez cada compra pagada desde la activación, sin datos de quien compra y solo a quien las pidió', async () => {
+  const conVentas = suscriptor(1), soloPreguntas = suscriptor(2);
+  const m = { ordenes: [ordenAviso(10, { date_created: hace(60), date_closed: hace(60) })] };
+  await conAvisos({ ml: mlNovedades(m) }, async ({ mundo, kv, llamar, vuelta }) => {
+    await llamar('/api/avisos/clave');
+    await llamar('/api/avisos/suscribir', conTipos(conVentas, { preguntas: false, ventas: true, mensajes: false }));
+    await llamar('/api/avisos/suscribir', soloPreguntas.cuerpo);
+    let r = await vuelta();
+    assert.deepEqual([r.enviados.length, r.escrituras], [0, []], 'lo anterior a activar no se avisa');
+    assert.ok(!r.pedidos.some(p => p.includes('/messages/')), 'nadie pidió mensajes: no se consultan');
+    m.ordenes = [ordenAviso(11), ordenAviso(12, { pack_id: 2000000000012, order_items: [{ quantity: 2, item: { title: 'Mate' } }] }),
+      ordenAviso(13, { pack_id: 2000000000012, total_amount: 5000 }), ordenAviso(14, { status: 'payment_required' }), ...m.ordenes];
+    await kv.put('seguimiento', '{}');
+    r = await vuelta();
+    assert.ok(r.pedidos.every(p => p.startsWith('GET ') || p.startsWith('PUSH ')), 'en MercadoLibre solo se lee');
+    assert.equal(textosEnviados(r, soloPreguntas).length, 0);
+    const avisos = textosEnviados(r, conVentas);
+    assert.deepEqual(avisos.map(a => [a.titulo, a.venta]), [['Venta nueva', '11'], ['Venta nueva', '2000000000012']]);
+    assert.match(avisos[0].texto, /Taladro percutor · \$ 45\.000/);
+    assert.match(avisos[1].texto, /Mate · 2 u\. · y 1 más · \$ 50\.000/);
+    nadaPrivado(JSON.stringify(avisos), 'en el aviso');
+    nadaPrivado(fotoKV(kv).replace(/"secreto"/g, ''), 'en el KV');
+    nadaPrivado(mundo.registrado.join('\n'), 'en el log');
+    assert.deepEqual(leerKV(kv, 'push:ventas').ids, ['11', '2000000000012']);
+    assert.ok(!kv.datos.has('seguimiento'), 'el historial se vuelve a pedir');
+    r = await vuelta();
+    assert.deepEqual([r.enviados.length, r.escrituras], [0, []], 'una sola vez, y sin escribir de más');
+    // el pago que se acredita después se avisa recién ahí
+    m.ordenes = [ordenAviso(14)];
+    assert.equal(textosEnviados(await vuelta(), conVentas).length, 1);
+  });
+});
+
+await testA('cron (mensajes): lee sin marcar como leído, no guarda ni manda el texto, y avisa cada mensaje una sola vez', async () => {
+  const s = suscriptor();
+  const viejo = mensajeAviso('v1', { message_date: { created: hace(600) } });
+  const m = { charlas: { 2000000000001: [viejo] } };
+  await conAvisos({ ml: mlNovedades(m) }, async ({ mundo, kv, llamar, vuelta }) => {
+    await llamar('/api/avisos/clave');
+    await llamar('/api/avisos/suscribir', conTipos(s, { preguntas: false, ventas: false, mensajes: true }));
+    let r = await vuelta();
+    assert.equal(r.enviados.length, 0, 'lo anterior a activar no se avisa');
+    assert.deepEqual(leerKV(kv, 'push:mensajes').cuentas, { 2000000000001: 1 });
+    assert.ok(!r.pedidos.some(p => p.includes('/orders/')));
+    r = await vuelta();
+    assert.deepEqual([r.enviados.length, r.escrituras], [0, []]);
+
+    m.charlas[2000000000001] = [mensajeAviso('n2'), mensajeAviso('mio', { from: { user_id: 1 } }), mensajeAviso('n1'), viejo];
+    r = await vuelta();
+    const avisos = textosEnviados(r, s);
+    assert.deepEqual(avisos, [{ titulo: 'Mensaje nuevo', texto: 'Te escribieron en una venta. Tocá para leerlo.', tag: 'mensaje-2000000000001', venta: '2000000000001' }]);
+    const lecturas = r.pedidos.filter(p => p.includes('/messages/packs/'));
+    assert.ok(lecturas.length && lecturas.every(p => p.startsWith('GET ') && p.includes('mark_as_read=false')), 'nunca se marcan como leídos');
+    assert.ok(r.pedidos.every(p => p.startsWith('GET ') || p.startsWith('PUSH ')));
+    assert.deepEqual(leerKV(kv, 'push:mensajes').ids, ['n2', 'n1']);
+    for (const texto of [fotoKV(kv).replace(/"secreto"/g, ''), mundo.registrado.join('\n'), JSON.stringify(avisos)]) assert.doesNotMatch(texto, /Secreta|1155550000|Vivo en/);
+    r = await vuelta();
+    assert.deepEqual([r.enviados.length, r.escrituras], [0, []]);
+
+    // se leyó y entró otro antes de la vuelta siguiente: la cantidad sin leer es la misma, el mensaje no
+    m.charlas[2000000000001] = [mensajeAviso('n3'), mensajeAviso('mio', { from: { user_id: 1 } }), mensajeAviso('n1'), viejo];
+    r = await vuelta();
+    assert.equal(r.enviados.length, 1);
+    // no llegó a ningún dispositivo: queda para la próxima
+    m.charlas[2000000000001] = [mensajeAviso('n4')];
+    mundo.push = () => 503;
+    r = await vuelta();
+    assert.ok(!leerKV(kv, 'push:mensajes').ids.includes('n4'));
+    mundo.push = () => 201;
+    assert.equal((await vuelta()).enviados.length, 1);
+    assert.ok(leerKV(kv, 'push:mensajes').ids.includes('n4'));
+  });
+});
+
+await testA('cron: con 5 dispositivos y de todo a la vez no pasa de los pedidos de un Worker, y lo que no entró sale después', async () => {
+  const m = { ordenes: [], charlas: {} };
+  await conAvisos({ ml: mlNovedades(m), preguntas: Array.from({ length: 8 }, (_, i) => preguntaML(i + 1)), vence: Date.now() + 10 * 60e3 }, async ({ llamar, vuelta, kv }) => {
+    await llamar('/api/avisos/clave');
+    for (let n = 1; n <= 5; n++) await llamar('/api/avisos/suscribir', conTipos(suscriptor(n), TODOS));
+    m.ordenes = Array.from({ length: 12 }, (_, i) => ordenAviso(100 + i));
+    for (let i = 1; i <= 12; i++) m.charlas[2000000000000 + i] = [mensajeAviso(`m${i}`)];
+    let total = 0;
+    for (let i = 0; i < 12; i++) {
+      const r = await vuelta();
+      assert.ok(r.pedidos.length <= 45, `${r.pedidos.length} pedidos`);
+      assert.ok(r.enviados.length <= 30);
+      total += r.enviados.length;
+    }
+    assert.equal(total, (12 + 12 + 8) * 5, 'cada cosa una vez a cada dispositivo');
+    assert.equal(leerKV(kv, 'push:ventas').ids.length, 12);
+  });
+});
+
+await testA('cron: si falla ventas o mensajes, el resto sigue; el motivo no repite la respuesta de MercadoLibre', async () => {
+  const s = suscriptor();
+  const m = { fallaVentas: { status: 500, cuerpo: { message: 'boom con COMPRADORSECRETO' } }, charlas: { 2000000000001: [] } };
+  await conAvisos({ ml: mlNovedades(m), preguntas: [preguntaML(1)] }, async ({ mundo, kv, llamar, vuelta }) => {
+    await llamar('/api/avisos/clave');
+    await llamar('/api/avisos/suscribir', conTipos(s, TODOS));
+    let r = await vuelta();
+    assert.equal(textosEnviados(r, s).length, 1, 'la pregunta sale igual');
+    assert.match(kv.datos.get('push:fallo'), /No se pudieron revisar las ventas \(MercadoLibre contestó 500\)/);
+    nadaPrivado(kv.datos.get('push:fallo') + mundo.registrado.join('\n'), 'fallo y log');
+    m.fallaVentas = null;
+    m.fallaSinLeer = { status: 403, cuerpo: { message: 'access_token does not have permission', code: 'PA_UNAUTHORIZED_RESULT_FROM_POLICIES' } };
+    await vuelta();
+    assert.match(kv.datos.get('push:fallo'), /mensajes/);
+    m.fallaSinLeer = null;
+    await vuelta();
+    assert.ok(!kv.datos.has('push:fallo'));
+  });
+});
+
+await testA('avisos (Ajustes): tildar o destildar manda la elección; si no se puede, las casillas vuelven', async () => {
+  const falla = {};
+  const m = montarAvisos({ falla });
+  await m.d.activar();
+  const casillas = () => ['preguntas', 'ventas', 'mensajes'].map(t => m.$(`avisos-tipo-${t}`).checked);
+  assert.deepEqual([m.$('avisos-tipos').hidden, casillas()], [false, [true, true, true]]);
+  m.$('avisos-tipo-ventas').checked = false;
+  await m.d.elegirTipos();
+  assert.deepEqual(m.llamadas.at(-1).cuerpo.tipos, { preguntas: true, ventas: false, mensajes: true });
+  assert.deepEqual(casillas(), [true, false, true]);
+  falla['/api/avisos/suscribir'] = new Error('sin señal');
+  m.$('avisos-tipo-mensajes').checked = false;
+  await m.d.elegirTipos();
+  assert.deepEqual(casillas(), [true, false, true]);
+  assert.match(m.mensaje(), /No se pudo guardar el cambio: sin señal/);
+  delete falla['/api/avisos/suscribir'];
+  await m.d.desactivar();
+  assert.equal(m.$('avisos-tipos').hidden, true);
+  const demo = montarAvisos({ demo: true });
+  await demo.d.activar();
+  demo.$('avisos-tipo-ventas').checked = false;
+  await demo.d.elegirTipos();
+  assert.deepEqual([demo.pasos, demo.$('avisos-tipo-ventas').checked], [[], false]);
+});
+
+await testA('avisos de venta (al tocar): sw.js y la dirección llevan a la venta', async () => {
+  const cerrada = montarSW();
+  await cerrada.disparar('push', { data: { json: () => ({ titulo: 'Venta nueva', texto: 'x', venta: 2000000000001 }) } });
+  assert.equal(cerrada.mostradas[0].data.venta, '2000000000001');
+  await cerrada.tocar(cerrada.mostradas[0].data);
+  assert.deepEqual(cerrada.abiertas, ['./?venta=2000000000001']);
+  const app = ventanaSW('https://app.test/index.html');
+  await montarSW([app]).tocar({ venta: '55' });
+  assert.deepEqual(app.mensajes, [{ tipo: 'abrir-venta', venta: '55' }]);
+  assert.deepEqual(AvisosVY.destinoDeAviso('?demo=1&venta=55'), { venta: '55', resto: '?demo=1' });
+});
+
+await testA('ventas: abrir desde un aviso busca la compra, la abre sin enviar nada y conserva lo escrito', async () => {
+  const paginas = { 0: { ventas: [ventaF('1')], siguiente: 20 }, 20: { ventas: [ventaF('2', { conversacion: '999' })], siguiente: null } };
+  const m = montarVentas(ruta => (ruta.startsWith('/api/ventas?') ? paginas[Number(ruta.split('=')[1])] : charlaF()));
+  await m.d.abrirEn('999');
+  assert.deepEqual(m.llamadas.map(l => l.ruta), ['/api/ventas?desde=0', '/api/ventas?desde=20', '/api/ventas/999/mensajes']);
+  assert.equal(m.$('ventas').abierto, true);
+  m.$('ventas').open = true;
+  m.escribir('a medio escribir');
+  await m.d.abrirEn('999');   // otro aviso de la misma: solo relee
+  assert.equal(m.llamadas.at(-1).ruta, '/api/ventas/999/mensajes');
+  assert.equal(m.$('ventas-texto').value, 'a medio escribir');
+  assert.deepEqual(m.posts(), []);
+  const no = montarVentas(ruta => paginas[Number(ruta.split('=')[1])]);
+  await no.d.abrirEn('123');
+  assert.match(no.aviso('ventas-aviso'), /No encontré la venta del aviso/);
+  await no.d.abrirEn('<script>');
+  assert.equal(no.llamadas.length, 2);
 });
 
 console.log(`\n${n} tests en verde`);

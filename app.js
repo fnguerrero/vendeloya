@@ -2917,7 +2917,7 @@ $('confirmar-si').addEventListener('click', () => {
   return publicarAhora();
 });
 
-/* ---------- aviso de preguntas nuevas (la lógica está en avisos.js) ---------- */
+/* ---------- avisos de preguntas, ventas y mensajes (la lógica está en avisos.js) ---------- */
 
 const avisosPush = AvisosVY.crearAvisos({
   $, api: (...a) => api(...a), demo: DEMO, hayClave: () => !!clave(), navegador: navigator, ventana: window
@@ -2925,6 +2925,7 @@ const avisosPush = AvisosVY.crearAvisos({
 $('avisos-activar').addEventListener('click', avisosPush.activar);
 $('avisos-desactivar').addEventListener('click', avisosPush.desactivar);
 $('avisos-probar').addEventListener('click', avisosPush.probar);
+for (const t of ['preguntas', 'ventas', 'mensajes']) $(`avisos-tipo-${t}`).addEventListener('change', avisosPush.elegirTipos);
 
 /* A dónde lleva tocar un aviso: el panel de esa publicación, que muestra sus preguntas. */
 const abrirDesdeAviso = AvisosVY.crearApertura({
@@ -2932,6 +2933,7 @@ const abrirDesdeAviso = AvisosVY.crearApertura({
 });
 if ('serviceWorker' in navigator && !DEMO) {
   navigator.serviceWorker.addEventListener('message', async e => {
+    if (e.data?.tipo === 'abrir-venta') return ventasML.abrirEn(e.data.venta);
     if (e.data?.tipo !== 'abrir-preguntas') return;
     await cargarHistorial({ forzar: true });
     abrirDesdeAviso(e.data.registroId);
@@ -3202,11 +3204,11 @@ if (DEMO) {
 dibujarFotos();
 refrescarCuenta();
 const historialInicial = cargarHistorial();
-// Abierta desde un aviso (?preguntas=<registro>): se va a las preguntas una vez y se limpia la dirección.
+// Abierta desde un aviso (?preguntas=<registro> o ?venta=<id>): se va ahí una vez y se limpia la dirección.
 const desdeAviso = AvisosVY.destinoDeAviso(location.search);
 if (desdeAviso) {
   history.replaceState(null, '', location.pathname + desdeAviso.resto);
-  historialInicial.then(() => abrirDesdeAviso(desdeAviso.registroId));
+  historialInicial.then(() => (desdeAviso.venta !== undefined ? ventasML.abrirEn(desdeAviso.venta) : abrirDesdeAviso(desdeAviso.registroId)));
 }
 avisosPush.sincronizar();
 cargarColaGuardada();

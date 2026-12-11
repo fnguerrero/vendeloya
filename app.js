@@ -2413,7 +2413,7 @@ const pub = { reg: null, seg: null, preguntas: [], ficha: null, items: [], ocupa
 const panel = crearPanelPublicacion({
   pub, $, api: (...a) => api(...a), toast, miles, ESTADOS, historialVista, cargarSeguimiento, dibujarTalles, dibujarHistorial, dibujarPreguntas,
   rotuloDe: v => rotuloDe(v), opcion: (texto, valor) => new Option(texto, valor),
-  idsDeAlcance, aplicarEnCadaItem, textoResultado,
+  idsDeAlcance, aplicarEnCadaItem, textoResultado, parsearMonto, montoTexto,
   extras: {
     alAbrir: () => porTalle.reiniciar(),
     alCambiar: () => porTalle.refrescar(),
@@ -2492,6 +2492,7 @@ function dibujarPreguntas() {
 }
 
 $('pub-cerrar').addEventListener('click', () => $('pub').close());
+$('pub-costos-guardar').addEventListener('click', panel.guardarCostos);
 
 /* Precio y stock talle por talle (la lógica está en por-talle.js). */
 const porTalle = PorTalle.crearPorTalle({

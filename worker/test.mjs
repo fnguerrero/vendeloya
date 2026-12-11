@@ -1963,6 +1963,7 @@ function montarPanel({ fichas = {}, fichaCaida = false, fallan = [], seguimiento
     rotuloDe: v => [v.talle, v.color].filter(Boolean).join(' · '),
     opcion: (texto, valor) => ({ text: texto, value: valor }),
     idsDeAlcance: front.idsDeAlcance, aplicarEnCadaItem: front.aplicarEnCadaItem, textoResultado: front.textoResultado,
+    parsearMonto: front.parsearMonto,
     ahora: () => reloj.t
   });
   const retener = id => { let soltar; const promesa = new Promise(r => { soltar = r; }); puertas.set(id, { promesa, soltar }); return soltar; };
@@ -7100,6 +7101,62 @@ test('talle por talle: está cableado en index.html, app.js y sw.js, y no toca e
   assert.match(lee('../sw.js'), /'por-talle\.js\?v=\d+'/);
   assert.equal(fuenteApp.match(/porTalle\.enviar/g).length, 1);
   assert.doesNotMatch(fuente, /pub-alcance|\bdocument\b|\bfetch\(|\bwindow\./);
+});
+
+/* ---------- costos de lo publicado, desde el panel ---------- */
+
+await testA('panel (costos): se cargan de la ficha, se guardan solo en el registro (nada a MercadoLibre) y los usa «Ventas»', async () => {
+  const ficha = { ...fichaA(), publicacion: { titulo: 'Zapas A', precio: 1000, descripcion: 'vieja A', envio: 'me2', costo: 0, costoEnvio: 0 } };
+  const m = montarPanel({ fichas: { A: ficha } });
+  await abrirCon(m, regA, segA());
+  assert.deepEqual([m.$('pub-costo').value, m.$('pub-costo-envio').value, m.$('pub-costo-envio-caja').hidden, m.panel.sinGuardar()], ['', '', false, false]);
+  m.$('pub-costo').value = '12.500,50';
+  m.$('pub-costo-envio').value = '900';
+  assert.equal(m.panel.sinGuardar(), true);
+  m.llamadas.length = 0;
+  await m.panel.guardarCostos();
+  assert.deepEqual(m.llamadas.map(l => [l.metodo, l.ruta]), [['PUT', '/api/registros/A']]);
+  assert.deepEqual(m.llamadas[0].cuerpo, { publicacion: { titulo: 'Zapas A', precio: 1000, descripcion: 'vieja A', envio: 'me2', costo: 12500.5, costoEnvio: 900 } });
+  assert.deepEqual([m.panel.sinGuardar(), m.pub.ocupado], [false, false]);
+  assert.match(m.toasts.at(-1), /Costos guardados/);
+  // cambiar la descripción después no pisa los costos recién guardados
+  m.$('pub-descripcion').value = 'otra';
+  await m.panel.accion('descripcion', { descripcion: 'otra' });
+  assert.equal(m.borradores().at(-1).cuerpo.publicacion.costo, 12500.5);
+  assert.equal(resumenRegistro({ id: 'A', publicacion: m.borradores().at(-1).cuerpo.publicacion }).costos.costo, 12500.5);
+});
+
+await testA('panel (costos): un monto mal escrito o sin la ficha no se guarda; con retiro no se pide envío; lo escrito no se pisa', async () => {
+  const m = montarPanel({ fichas: { A: { ...fichaA(), publicacion: { envio: 'retiro', costo: 5000, costoEnvio: 300 } } } });
+  const soltar = m.retener('ficha:A');
+  await abrirCon(m, regA, segA());
+  await m.panel.guardarCostos();
+  assert.match(m.toasts.at(-1), /Todavía no cargó/);
+  m.$('pub-costo').value = '77';
+  soltar();
+  await tick();
+  assert.deepEqual([m.$('pub-costo').value, m.$('pub-costo-envio').value, m.$('pub-costo-envio-caja').hidden, m.$('pub-costo-retiro').hidden], ['77', '300', true, false]);
+  assert.equal(m.panel.sinGuardar(), true);
+  m.llamadas.length = 0;
+  m.$('pub-costo').value = '1,2,3';
+  await m.panel.guardarCostos();
+  assert.deepEqual(m.llamadas, []);
+  assert.match(m.toasts.at(-1), /monto válido/);
+  // otra publicación arranca con los campos vacíos, no con los de la anterior
+  const dos = montarPanel({ fichas: { A: { ...fichaA(), publicacion: { costo: 10 } } }, fichaCaida: false });
+  await abrirCon(dos, regA, segA());
+  assert.equal(dos.$('pub-costo').value, '10');
+  const espera = dos.retener('ficha:B');
+  await abrirCon(dos, regB);
+  assert.deepEqual([dos.$('pub-costo').value, dos.panel.sinGuardar()], ['', false]);
+  espera();
+});
+
+test('panel (costos): está cableado y el botón no llama a MercadoLibre', () => {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  for (const id of ['pub-costo', 'pub-costo-envio', 'pub-costo-envio-caja', 'pub-costo-retiro', 'pub-costos-guardar']) assert.equal(html.split(`id="${id}"`).length, 2, id);
+  assert.match(fuenteApp, /\$\('pub-costos-guardar'\)\.addEventListener\('click', panel\.guardarCostos\);/);
+  assert.match(fuenteApp, /parsearMonto, montoTexto,/);
 });
 
 console.log(`\n${n} tests en verde`);

@@ -1,5 +1,5 @@
 /* Panel de una publicación (el diálogo que se abre desde el historial): precio, stock, descripción, pausar, reactivar,
-   marcar vendida y a qué talles va cada cambio ("Aplicar a").
+   marcar vendida, a qué talles va cada cambio ("Aplicar a") y los costos propios (solo en la app).
    Vive aparte de app.js para poder probar el código REAL con un DOM de mentira (worker/test.mjs): todo lo que toca
    (el DOM, la API, el estado `pub`, el historial) entra por `d`. Se carga en el navegador como `crearPanelPublicacion`
    y en los tests con require. */
@@ -8,7 +8,7 @@
 
   function crearPanelPublicacion(d) {
     const { pub, $, api, toast, miles, ESTADOS, historialVista, cargarSeguimiento, dibujarTalles, dibujarHistorial, dibujarPreguntas,
-      rotuloDe, opcion, idsDeAlcance, aplicarEnCadaItem, textoResultado } = d;
+      rotuloDe, opcion, idsDeAlcance, aplicarEnCadaItem, textoResultado, parsearMonto, montoTexto = v => (Number(v) > 0 ? String(v) : '') } = d;
     const ahora = d.ahora || Date.now;
     const extras = d.extras || {};   // lo que cuelga del panel y vive aparte (fotos, talle por talle): alAbrir(), alCambiar() y sinGuardar()
     const MS_CONFIRMAR = 6000;
@@ -69,6 +69,7 @@
     }
 
     /* ---- lo escrito y no guardado ---- */
+    const COSTOS = ['costo', 'costo-envio'];   // se guardan en el registro de la app, no en MercadoLibre
     const cargado = {};     // por campo, lo que puso la app o lo último que se guardó: si difiere, hay algo sin guardar
     function cargar(campo, valor) {
       $(`pub-${campo}`).value = valor;
@@ -76,7 +77,7 @@
     }
     /** Cómo quedaría un valor en el campo, sin ponerlo (lo escrito no se toca). */
     const comoEnCampo = valor => String(valor).replace(/\r\n?/g, '\n');
-    const sinGuardar = () => ['precio', 'stock', 'descripcion'].some(c => $(`pub-${c}`).value !== cargado[c]) || !!extras.sinGuardar?.();
+    const sinGuardar = () => ['precio', 'stock', 'descripcion', ...COSTOS].some(c => $(`pub-${c}`).value !== cargado[c]) || !!extras.sinGuardar?.();
 
     let apertura = 0;       // cuántas veces se abrió el panel: distingue una reapertura de la misma publicación
     let guardandoDe = null; // la publicación cuya descripción está yendo a MercadoLibre
@@ -143,6 +144,7 @@
       const primero = pub.seg?.talles?.[0] || pub.seg;
       cargar('stock', primero?.disponibles ? String(primero.disponibles) : '');
       cargar('descripcion', '');
+      llegaCostos(null);
       apertura++;
       subida = null;
       pub.ficha = null;
@@ -168,6 +170,7 @@
         pub.ficha = reg;
         pub.items = reg.ml?.items || [];
         pintarTalles();
+        llegaCostos(reg.publicacion);
         if (subida != null) await guardarBorrador(registroId, reg, subida);   // ya se guardó otra: la que trae es la anterior
         else llegaDescripcion(reg.publicacion?.descripcion || '');
       } catch { /* sin la ficha igual se puede cambiar precio, estado y stock */ }
@@ -222,6 +225,53 @@
       cargado.descripcion = comoEnCampo(texto);
       if (texto && campo.value !== cargado.descripcion && guardandoDe !== pub.reg && $('pub').open) {
         toast('Dejé lo que escribiste en la descripción. La publicación ya tenía otra: si guardás, la reemplazás. Para verla, tocá la ✕ (lo escrito se descarta) y volvé a abrirla.');
+      }
+    }
+
+    /** Los costos del registro van a sus campos (lo que ya se haya escrito ahí no se pisa). Con «Solo retiro» no hay envío. */
+    function llegaCostos(publicacion) {
+      const montos = { costo: publicacion?.costo, 'costo-envio': publicacion?.costoEnvio };
+      for (const campo of COSTOS) {
+        const texto = montoTexto(montos[campo]);
+        // Al abrir (sin ficha) se vacían; cuando llega la ficha, solo si nadie escribió.
+        if (!publicacion || $(`pub-${campo}`).value === cargado[campo]) cargar(campo, texto);
+        else cargado[campo] = texto;
+      }
+      const retiro = publicacion?.envio === 'retiro';
+      $('pub-costo-envio-caja').hidden = retiro;
+      $('pub-costo-retiro').hidden = !retiro;
+    }
+
+    /** Guarda lo que costó y el envío en el registro de la app. En MercadoLibre no se toca nada. */
+    async function guardarCostos() {
+      const r = pub.reg;
+      const ficha = pub.ficha;
+      if (pub.ocupado) { toast('Esperá a que termine el cambio anterior.'); return; }
+      if (!ficha || ficha.id !== r.id) { toast('Todavía no cargó la publicación. Esperá un momento, o cerrala y volvé a abrirla.'); return; }
+      const montos = Object.fromEntries(COSTOS.map(c => [c, parsearMonto($(`pub-${c}`).value)]));
+      const error = COSTOS.map(c => montos[c].error).find(Boolean);
+      if (error) { toast(error); return; }
+      const escrito = Object.fromEntries(COSTOS.map(c => [c, $(`pub-${c}`).value]));
+      const publicacion = { ...(ficha.publicacion || {}), costo: montos.costo.valor, costoEnvio: montos['costo-envio'].valor };
+      const boton = $('pub-costos-guardar');
+      pub.ocupado = true;
+      boton.disabled = true;
+      try {
+        await api(`/api/registros/${r.id}`, { publicacion }, 'PUT');
+        ficha.publicacion = publicacion;
+        if (pub.reg === r) {
+          for (const campo of COSTOS) {
+            const guardado = montoTexto(montos[campo].valor);
+            if ($(`pub-${campo}`).value === escrito[campo]) $(`pub-${campo}`).value = guardado;
+            cargado[campo] = guardado;
+          }
+        }
+        toast('Costos guardados. Con eso «Ventas» calcula cuánto te queda.');
+      } catch (e) {
+        toast(`No se pudieron guardar los costos: ${e.message}`);
+      } finally {
+        pub.ocupado = false;
+        boton.disabled = false;
       }
     }
 
@@ -321,7 +371,7 @@
       }
     }
 
-    return { reflejar, abrir, cargarFicha, cargarPreguntasDe, preguntaRespondida, accion, pedirCambio, itemsDelPanel, idsDelPanel, pintarTalles, pintar, tocarVendida, desarmarVendida, alCancelar, alCambiarAlcance: desarmarVendida, sinGuardar };
+    return { guardarCostos, reflejar, abrir, cargarFicha, cargarPreguntasDe, preguntaRespondida, accion, pedirCambio, itemsDelPanel, idsDelPanel, pintarTalles, pintar, tocarVendida, desarmarVendida, alCancelar, alCambiarAlcance: desarmarVendida, sinGuardar };
   }
 
   const api = { crearPanelPublicacion };

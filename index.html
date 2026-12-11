@@ -511,6 +511,17 @@
     <button id="pub-descripcion-guardar" class="boton secundario" type="button">Guardar descripción</button>
     <p class="ayuda">Texto plano: sin HTML ni emojis. Reemplaza la que está en MercadoLibre. El título no se puede cambiar.</p>
 
+    <h3>Tus costos</h3>
+    <label class="campo"><span class="nombre">Lo que te costó el producto (por unidad)</span>
+      <div class="precio-input"><span>$</span><input id="pub-costo" type="text" inputmode="decimal" autocomplete="off"></div>
+    </label>
+    <label id="pub-costo-envio-caja" class="campo"><span class="nombre">Envío a tu cargo (por venta)</span>
+      <div class="precio-input"><span>$</span><input id="pub-costo-envio" type="text" inputmode="decimal" autocomplete="off"></div>
+    </label>
+    <p id="pub-costo-retiro" class="ayuda" hidden>Es con retiro en persona: no hay envío a tu cargo.</p>
+    <button id="pub-costos-guardar" class="boton secundario" type="button">Guardar costos</button>
+    <p class="ayuda">Quedan solo en la app, para calcular cuánto te queda en «Ventas». No cambia nada en MercadoLibre.</p>
+
     <h3>Estado</h3>
     <div class="fila">
       <button id="pub-pausar" class="boton secundario" type="button">Pausar</button>
@@ -697,7 +708,7 @@
 
   <script src="config.js?v=1"></script>
   <script src="respaldo.js?v=2"></script>
-  <script src="panel.js?v=8"></script>
+  <script src="panel.js?v=9"></script>
   <script src="por-talle.js?v=1"></script>
   <script src="fotos-pub.js?v=1"></script>
   <script src="importar.js?v=2"></script>
@@ -706,7 +717,7 @@
   <script src="respuestas.js?v=2"></script>
   <script src="cuadrar.js?v=1"></script>
   <script src="para-revisar.js?v=1"></script>
-  <script src="app.js?v=54"></script>
+  <script src="app.js?v=55"></script>
   <script src="editor.js?v=7"></script>
 </body>
 </html>

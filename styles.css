@@ -275,6 +275,13 @@ dialog.pub h3 { margin: 16px 0 6px; font-size: 1rem; }
   #historial .titulo-derecha { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0 14px; width: 100%; }
 }
 /* Una fila por publicación (o por familia de talles), con su casilla */
+.portalle-filas { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 10px; }
+.portalle-filas li { display: grid; gap: 4px; border: 1px solid var(--borde); border-radius: var(--radio); padding: 8px; }
+.portalle-filas small { color: var(--suave); }
+.portalle-campos { display: grid; grid-template-columns: 2fr 1fr; gap: 8px; }
+.portalle-campos label { display: grid; gap: 2px; font-size: .8rem; min-width: 0; }
+.portalle-campos input { width: 100%; min-width: 0; padding: 8px; border: 1px solid var(--borde-campo); border-radius: var(--radio); background: var(--tarjeta); color: var(--texto); font: inherit; }
+.portalle-campos input:disabled { opacity: .5; }
 dialog.fotospub { width: min(520px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; }
 dialog.fotospub .titulo-seccion h2 { margin: 0; font-size: 1.05rem; }
 .fotos-publicadas { list-style: none; margin: 8px 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }

@@ -6935,4 +6935,171 @@ test('fotos de lo publicado: está cableado en index.html, app.js y sw.js, y no 
   assert.doesNotMatch(fuente, /\bdocument\b|\bfetch\(|\bwindow\./);
 });
 
+/* ---------- precio y stock talle por talle ---------- */
+
+const PorTalle = createRequire(import.meta.url)('../por-talle.js');
+
+/** La tabla real con un DOM mínimo y una API que anota. `responde(id, cuerpo)` puede devolver otra cosa o un Error. */
+function montarTalles({ responde = () => null, segFalla = false, estados = [], retener = {} } = {}) {
+  const els = new Map();
+  const crear = tag => ({ tag, hijos: [], textContent: '', className: '', hidden: false, disabled: false, value: '', replaceChildren(...h) { this.hijos = h; }, append(...h) { this.hijos.push(...h); }, setAttribute() {} });
+  const botonesPanel = [{ disabled: false }, { disabled: false }];
+  const $ = id => { if (!els.has(id)) els.set(id, Object.assign(crear('x'), { open: false, querySelectorAll: () => botonesPanel })); return els.get(id); };
+  const llamadas = [], toasts = [], cambiados = [];
+  const pub = { reg: { id: 'A' }, seg: null, ocupado: false };
+  const historialVista = { registros: [], seguimiento: {} };
+  const seg = () => ({ mlId: 'MLA1', estado: 'activa', talles: talles3.map((t, i) => ({ ...t, precio: 1000 * (i + 1), disponibles: i + 1, estado: estados[i] || 'activa' })) });
+  let caido = segFalla;
+  const api = async (ruta, cuerpo) => {
+    if (ruta.startsWith('/api/seguimiento')) { llamadas.push(ruta); if (caido) throw new Error('sin señal'); return { registros: { A: seg() } }; }
+    const id = ruta.split('/').pop();
+    llamadas.push([id, cuerpo]);
+    await retener[id];
+    const r = responde(id, cuerpo);
+    if (r instanceof Error) throw r;
+    return r || { estado: 'activa', precio: cuerpo.precio ?? null, cantidad: cuerpo.stock ?? null };
+  };
+  const d = PorTalle.crearPorTalle({ $, crear, api, toast: t => toasts.push(t), pesos: n => `$${n}`, miles: n => String(Number(n)), pub,
+    items: () => talles3.map(t => ({ ...t })), rotuloDe: v => `Talle ${v.talle}`, ESTADOS: { activa: 'Activa', finalizada: 'Finalizada' }, historialVista,
+    alCambiar: (...a) => cambiados.push(a), repintarPanel() {} });
+  const entrada = (i, campo) => $('portalle-filas').hijos[i].hijos[2].hijos[campo === 'precio' ? 0 : 1].hijos[1];
+  const escribir = (i, campo, valor) => { const e = entrada(i, campo); e.value = valor; e.oninput(); };
+  const puts = () => llamadas.filter(Array.isArray).map(([id, c]) => [id, c.accion, c.precio ?? c.stock]);
+  const resumen = () => $('portalle-resumen').hijos.map(li => li.textContent);
+  const aviso = () => $('portalle-aviso').hijos[0]?.textContent || '';
+  return { d, $, pub, historialVista, llamadas, puts, entrada, escribir, resumen, aviso, toasts, cambiados, botonesPanel, vuelve: () => { caido = false; } };
+}
+
+test('talle por talle: solo cuenta lo que cambió; vacío o igual no es un cambio y el stock cero se rechaza', () => {
+  const fila = (id, precio, stock, p = '', s = '') => ({ id, rotulo: id, precio, stock, escrito: { precio: p, stock: s } });
+  const r = PorTalle.cambiosDeFilas([fila('a', 1000, 2, '1000', '2'), fila('b', 1000, 2, '1.500', ''), fila('c', null, 0, '', '4')]);
+  assert.deepEqual(r.cambios.map(c => [c.id, c.campo, c.antes, c.despues]), [['b', 'precio', 1000, 1500], ['c', 'stock', 0, 4]]);
+  for (const malo of [fila('a', 1000, 2, '0'), fila('a', 1000, 2, '', '0')]) {
+    const m = PorTalle.cambiosDeFilas([fila('b', 1, 1, '2'), malo]);
+    assert.deepEqual([m.cambios, !!m.error], [[], true], 'con un valor malo no sale ninguno');
+  }
+});
+
+await testA('talle por talle: muestra lo de hoy; escribir y revisar no envían; «Sí» manda solo lo cambiado, de a uno y una sola vez', async () => {
+  const m = montarTalles();
+  await m.d.cargar();
+  assert.deepEqual(m.llamadas, ['/api/seguimiento?forzar=1']);
+  assert.deepEqual([0, 1, 2].map(i => [m.entrada(i, 'precio').value, m.entrada(i, 'stock').value]), [['1000', '1'], ['2000', '2'], ['3000', '3']]);
+  assert.deepEqual([m.d.sinGuardar(), m.$('portalle-revisar').disabled], [false, true]);
+  await m.d.enviar();
+  m.escribir(0, 'precio', '1.500');
+  m.escribir(2, 'stock', '9');
+  m.escribir(1, 'stock', '2');
+  assert.equal(m.d.sinGuardar(), true);
+  m.d.revisar();
+  assert.deepEqual(m.resumen(), ['Talle 40: precio $1000 → $1500', 'Talle 42: stock 3 u. → 9 u.']);
+  assert.deepEqual(m.puts(), []);
+  m.escribir(0, 'precio', '1600');   // cambiar algo anula el resumen
+  await m.d.enviar();
+  assert.deepEqual([m.puts(), m.$('portalle-confirmar').hidden], [[], true]);
+  m.d.revisar();
+  await Promise.all([m.d.enviar(), m.d.enviar()]);
+  assert.deepEqual(m.puts(), [['MLA1', 'precio', 1600], ['MLA3', 'stock', 9]]);
+  assert.match(m.aviso(), /Los 2 cambios quedaron hechos/);
+  assert.deepEqual([m.d.sinGuardar(), m.pub.ocupado, m.botonesPanel.some(b => b.disabled)], [false, false, false]);
+  assert.deepEqual(m.cambiados, [['A', [{ id: 'MLA1', campo: 'precio', valor: 1600, estado: 'activa' }, { id: 'MLA3', campo: 'stock', valor: 9, estado: 'activa' }]]]);
+  await m.d.enviar();
+  m.d.revisar();
+  assert.match(m.aviso(), /No hay ningún cambio/);
+  assert.equal(m.puts().length, 2);
+});
+
+await testA('talle por talle: si uno falla los demás siguen, se dice cuál, lo suyo queda escrito y se reintenta solo eso', async () => {
+  let falla = true;
+  const m = montarTalles({ responde: (id, c) => (falla && id === 'MLA2' ? new Error('ML rechazó el cambio.') : falla && id === 'MLA3' ? { estado: 'activa', precio: 3000 } : null) });
+  await m.d.cargar();
+  for (let i = 0; i < 3; i++) m.escribir(i, 'precio', '5000');
+  m.d.revisar();
+  await m.d.enviar();
+  assert.equal(m.puts().length, 3);
+  assert.match(m.aviso(), /Se hicieron 1 de 3\. Falló: Talle 41, precio \(ML rechazó el cambio\); Talle 42, precio \(MercadoLibre no lo tomó: quedó en \$3000\)\./);
+  assert.deepEqual([m.entrada(1, 'precio').value, m.d.sinGuardar()], ['5000', true]);
+  falla = false;
+  m.llamadas.length = 0;
+  m.d.revisar();
+  await m.d.enviar();
+  assert.deepEqual(m.puts(), [['MLA2', 'precio', 5000], ['MLA3', 'precio', 5000]]);
+});
+
+await testA('talle por talle: no pisa lo escrito al refrescar, bloquea mientras envía y no arranca con otro cambio en marcha', async () => {
+  let soltar;
+  const m = montarTalles({ retener: { MLA1: new Promise(r => { soltar = r; }) }, estados: ['activa', 'activa', 'finalizada'] });
+  await m.d.cargar();
+  assert.equal(m.entrada(2, 'precio').disabled, true, 'la cerrada no se edita');
+  m.escribir(0, 'precio', '1111');
+  m.historialVista.seguimiento.A.talles[0].precio = 4000;
+  m.historialVista.seguimiento.A.talles[1].precio = 4000;
+  m.d.refrescar();
+  assert.deepEqual([m.entrada(0, 'precio').value, m.entrada(1, 'precio').value], ['1111', '4000']);
+  m.d.revisar();
+  assert.deepEqual(m.resumen(), ['Talle 40: precio $4000 → $1111']);
+  m.pub.ocupado = true;
+  await m.d.enviar();
+  assert.deepEqual(m.puts(), []);
+  m.pub.ocupado = false;
+  const yendo = m.d.enviar();
+  await tick();
+  assert.deepEqual([m.pub.ocupado, m.botonesPanel.every(b => b.disabled), m.entrada(1, 'precio').disabled], [true, true, true]);
+  m.d.reiniciar();   // un panel que se reabre mientras envía no borra la tabla
+  assert.equal(m.$('portalle-filas').hijos.length, 3);
+  soltar();
+  await yendo;
+  m.d.reiniciar();
+  assert.deepEqual([m.$('portalle-filas').hijos.length, m.d.sinGuardar(), m.$('portalle').open], [0, false, false]);
+});
+
+await testA('talle por talle: si no se puede traer cómo está cada uno, no se puede editar ni enviar; «Reintentar» anda', async () => {
+  const m = montarTalles({ segFalla: true });
+  await m.d.cargar();
+  assert.match(m.aviso(), /sin señal/);
+  assert.deepEqual([m.$('portalle-filas').hijos.length, m.$('portalle-revisar').hidden, m.$('portalle-actualizar').hidden], [0, true, false]);
+  m.d.revisar();
+  await m.d.enviar();
+  assert.deepEqual(m.puts(), []);
+  m.vuelve();
+  await m.d.cargar();
+  assert.equal(m.$('portalle-filas').hijos.length, 3);
+});
+
+await testA('talle por talle con el panel real: cuenta como sin guardar, «Aplicar a» sigue igual y los campos de arriba reflejan al principal', async () => {
+  let pendiente = false;
+  const avisados = [];
+  const els = montarPanel({ fichas: { A: fichaA() } });
+  const panel = crearPanelPublicacion({ pub: els.pub, $: els.$, api: async () => ({}), toast() {}, miles: n => (Number(n) > 0 ? String(n) : ''), ESTADOS: {},
+    historialVista: els.historialVista, cargarSeguimiento: async () => {}, dibujarTalles() {}, dibujarHistorial() {}, dibujarPreguntas() {},
+    rotuloDe: v => v.talle, opcion: (text, value) => ({ text, value }), idsDeAlcance: front.idsDeAlcance, aplicarEnCadaItem: front.aplicarEnCadaItem, textoResultado: front.textoResultado,
+    extras: { alAbrir: r => avisados.push(['abrir', r.id]), alCambiar: () => avisados.push(['cambiar']), sinGuardar: () => pendiente } });
+  els.historialVista.seguimiento.A = segA();
+  await panel.abrir(regA);
+  await tick();
+  assert.equal(panel.sinGuardar(), false);
+  pendiente = true;
+  assert.equal(panel.sinGuardar(), true);
+  pendiente = false;
+  panel.reflejar([{ id: 'MLA2', campo: 'precio', valor: 9 }]);
+  assert.equal(els.$('pub-precio').value, '1000', 'otro talle no mueve el de arriba');
+  panel.reflejar([{ id: 'MLA1', campo: 'precio', valor: 1700 }, { id: 'MLA1', campo: 'stock', valor: 8 }]);
+  assert.deepEqual([els.$('pub-precio').value, els.$('pub-stock').value, panel.sinGuardar()], ['1700', '8', false]);
+  els.$('pub-precio').value = '1234';
+  panel.reflejar([{ id: 'MLA1', campo: 'precio', valor: 1800 }]);
+  assert.equal(els.$('pub-precio').value, '1234', 'lo escrito no se pisa');
+  await panel.accion('pausar');
+  assert.deepEqual(avisados, [['abrir', 'A'], ['cambiar']]);
+});
+
+test('talle por talle: está cableado en index.html, app.js y sw.js, y no toca el DOM ni la red por su cuenta', () => {
+  const lee = f => readFileSync(new URL(f, import.meta.url), 'utf8');
+  const html = lee('../index.html'), fuente = lee('../por-talle.js');
+  for (const id of new Set([...fuente.matchAll(/\$\('(portalle[\w-]*)'/g)].map(x => x[1]).concat('portalle'))) assert.equal(html.split(`id="${id}"`).length, 2, id);
+  assert.ok(html.indexOf('src="por-talle.js') > 0 && html.indexOf('src="por-talle.js') < html.indexOf('src="app.js'));
+  assert.match(lee('../sw.js'), /'por-talle\.js\?v=\d+'/);
+  assert.equal(fuenteApp.match(/porTalle\.enviar/g).length, 1);
+  assert.doesNotMatch(fuente, /pub-alcance|\bdocument\b|\bfetch\(|\bwindow\./);
+});
+
 console.log(`\n${n} tests en verde`);

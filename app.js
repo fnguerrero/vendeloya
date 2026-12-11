@@ -2414,7 +2414,11 @@ const panel = crearPanelPublicacion({
   pub, $, api: (...a) => api(...a), toast, miles, ESTADOS, historialVista, cargarSeguimiento, dibujarTalles, dibujarHistorial, dibujarPreguntas,
   rotuloDe: v => rotuloDe(v), opcion: (texto, valor) => new Option(texto, valor),
   idsDeAlcance, aplicarEnCadaItem, textoResultado,
-  extras: { sinGuardar: () => fotosPublicadas.sinGuardar() }
+  extras: {
+    alAbrir: () => porTalle.reiniciar(),
+    alCambiar: () => porTalle.refrescar(),
+    sinGuardar: () => fotosPublicadas.sinGuardar() || porTalle.sinGuardar()
+  }
 });
 const abrirPublicacion = panel.abrir;
 const accionPublicacion = panel.accion;
@@ -2488,6 +2492,34 @@ function dibujarPreguntas() {
 }
 
 $('pub-cerrar').addEventListener('click', () => $('pub').close());
+
+/* Precio y stock talle por talle (la lógica está en por-talle.js). */
+const porTalle = PorTalle.crearPorTalle({
+  $, crear: etiqueta => document.createElement(etiqueta), api: (...a) => api(...a), toast, pesos, miles, pub, ESTADOS, historialVista,
+  items: () => panel.itemsDelPanel(), rotuloDe: v => rotuloDe(v), repintarPanel: () => panel.pintar(),
+  alCambiar: (registroId, cambiados) => {
+    const seg = historialVista.seguimiento[registroId];
+    if (seg?.talles) {
+      // El seguimiento que ya está queda al día: los talles, el precio del principal y el stock sumado.
+      for (const c of cambiados) {
+        const t = seg.talles.find(x => x.id === c.id);
+        if (t) Object.assign(t, c.campo === 'precio' ? { precio: c.valor } : { disponibles: c.valor }, c.estado ? { estado: c.estado } : {});
+      }
+      const principal = seg.talles.find(x => x.id === seg.mlId);
+      if (principal) seg.precio = principal.precio;
+      seg.disponibles = seg.talles.reduce((total, t) => total + (t.disponibles || 0), 0);
+      if (pub.reg?.id === registroId) pub.seg = seg;
+    }
+    panel.reflejar(cambiados);
+    panel.pintarTalles();
+    dibujarHistorial(historialVista.registros);
+  }
+});
+$('portalle').addEventListener('toggle', () => { if ($('portalle').open) porTalle.cargar(); });
+$('portalle-actualizar').addEventListener('click', porTalle.cargar);
+$('portalle-revisar').addEventListener('click', porTalle.revisar);
+$('portalle-volver').addEventListener('click', porTalle.volver);
+$('portalle-enviar').addEventListener('click', porTalle.enviar);
 
 /* Cambiar las fotos de lo publicado (la lógica está en fotos-pub.js). Con una sola publicación, su id es el del registro. */
 const itemsDeLaPublicacion = () => {
@@ -3186,10 +3218,14 @@ async function apiDemo(ruta, cuerpo, metodo) {
       const preguntas = extra.preguntas.filter(q => q.registroId === r.id).length;
       // Varios talles: el primero es el de las acciones; los demás andan solos. Suma y estado "más vivo", como el Worker.
       if (r.ml?.items?.length > 1) {
-        const talles = r.ml.items.map((it, k) => ({ talle: it.talle, id: it.id, ...(k === 0 ? primero : { estado: 'activa', vendidas: k === 1 ? 1 : 0, disponibles: 2, visitas: 5 + k }) }));
+        const talles = r.ml.items.map((it, k) => {
+          const suyo = extra.acciones[it.id] || {};
+          return { talle: it.talle, id: it.id, ...(k === 0 ? primero : { estado: suyo.estado || 'activa', vendidas: k === 1 ? 1 : 0, disponibles: suyo.cantidad || 2, visitas: 5 + k }),
+            precio: suyo.precio ?? (Number(r.publicacion?.precio) || null) };
+        });
         const estado = ['activa', 'pausada', 'vendida'].find(e => talles.some(t => t.estado === e)) || talles[0].estado;
         return [r.id, { estado, vendidas: talles.reduce((s, t) => s + t.vendidas, 0), disponibles: talles.reduce((s, t) => s + t.disponibles, 0),
-          visitas: talles.reduce((s, t) => s + t.visitas, 0), precio: a.precio ?? null, mlId: r.ml.id, preguntas, talles }];
+          visitas: talles.reduce((s, t) => s + t.visitas, 0), precio: talles[0].precio, mlId: r.ml.id, preguntas, talles }];
       }
       return [r.id, { ...primero, precio: a.precio ?? null, mlId: r.ml?.id, preguntas }];
     })) };

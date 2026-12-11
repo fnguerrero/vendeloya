@@ -13,6 +13,7 @@ wrangler-app.toml, .assetsignore deploy de la app y lo que NO se publica
 sw.js, manifest.webmanifest      instalable desde Chrome Android
 importar.js                      diálogo «Importar de MercadoLibre»
 fotos-pub.js                     «Cambiar fotos» de una publicación ya publicada
+por-talle.js                     tabla de precio y stock talle por talle, en el panel
 ventas.js                        diálogo «Ventas»: ventas y mensajes de post-venta (y sus datos del demo)
 para-revisar.js                  «Para revisar»: preguntas, pausadas, sin stock y con visitas sin ventas
 cuadrar.js                       «Cuadrar todas las fotos»: vista previa, confirmación y deshacer
@@ -46,6 +47,10 @@ El botón **Ventas y mensajes** de «Tus publicaciones» lista las ventas de la 
 ### Cambiar las fotos de lo publicado
 
 En el panel de una publicación, **Cambiar fotos** muestra las que tiene en MercadoLibre: se pueden sumar, sacar, reordenar (la primera es la portada) y recortar a 1:1 con el editor. Con talles o colores, «Aplicar a» permite todas, un color o una sola; con varios colores arranca en el primero para no pisar los demás. Antes de enviar se ve cómo quedan y a cuáles. Primero se suben las nuevas (si una falla no se toca ninguna publicación) y después se cambia una por una, diciendo cuáles fallaron. Una publicación nunca puede quedar sin fotos.
+
+### Precio y stock talle por talle
+
+En el panel de una publicación con talles o colores, **Precio y stock talle por talle** trae cómo está cada uno y deja editarlos por separado. Se manda solo lo que cambió, después de un resumen y de tocar **Sí, cambiar**, de a uno; si alguno falla se dice cuál y queda escrito para reintentar. No usa ni cambia «Aplicar a».
 
 ### Avisos de preguntas, ventas y mensajes
 

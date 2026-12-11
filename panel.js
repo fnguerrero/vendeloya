@@ -10,7 +10,7 @@
     const { pub, $, api, toast, miles, ESTADOS, historialVista, cargarSeguimiento, dibujarTalles, dibujarHistorial, dibujarPreguntas,
       rotuloDe, opcion, idsDeAlcance, aplicarEnCadaItem, textoResultado } = d;
     const ahora = d.ahora || Date.now;
-    const extras = d.extras || {};   // lo que cuelga del panel y vive aparte (fotos…): alAbrir() y sinGuardar()
+    const extras = d.extras || {};   // lo que cuelga del panel y vive aparte (fotos, talle por talle): alAbrir(), alCambiar() y sinGuardar()
     const MS_CONFIRMAR = 6000;
 
     const rotuloDeItem = i => rotuloDe(i) || i.id;
@@ -292,6 +292,7 @@
           if (abierta()) pub.seg = nuevo;
           dibujarHistorial(historialVista.registros);
         }
+        if (abierta()) extras.alCambiar?.();
         const despues = volvio !== null && abierta() && campo.value !== volvio;
         toast(textoResultado(nombre, ids.length, fallos) + (despues ? ' Lo que escribiste después sigue sin guardar.' : ''));
       } catch (e) {
@@ -311,7 +312,16 @@
       toast('Esperá a que termine el cambio.');
     }
 
-    return { abrir, cargarFicha, cargarPreguntasDe, preguntaRespondida, accion, pedirCambio, itemsDelPanel, idsDelPanel, pintarTalles, pintar, tocarVendida, desarmarVendida, alCancelar, alCambiarAlcance: desarmarVendida, sinGuardar };
+    /** Se cambiaron talles uno por uno: si cambió el principal, su valor va a los campos de arriba (si nadie escribió ahí). */
+    function reflejar(cambiados) {
+      const principal = itemsDelPanel()[0]?.id;
+      for (const c of cambiados) {
+        if (c.id !== principal || $(`pub-${c.campo}`).value !== cargado[c.campo]) continue;
+        cargar(c.campo, c.campo === 'precio' ? miles(c.valor) : String(c.valor));
+      }
+    }
+
+    return { reflejar, abrir, cargarFicha, cargarPreguntasDe, preguntaRespondida, accion, pedirCambio, itemsDelPanel, idsDelPanel, pintarTalles, pintar, tocarVendida, desarmarVendida, alCancelar, alCambiarAlcance: desarmarVendida, sinGuardar };
   }
 
   const api = { crearPanelPublicacion };

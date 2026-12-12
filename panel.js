@@ -57,9 +57,12 @@
 
     /* ---- qué ítems hay y a cuáles va un cambio ---- */
 
-    /** Los ítems de la publicación abierta: los del registro completo o, si no cargó, los del seguimiento ([] con una sola). */
+    /** Los ítems de la publicación abierta: los del registro completo o, si no cargó, los que anota el historial y, si no,
+     *  los del seguimiento ([] con una sola). */
     function itemsDelPanel() {
       if (pub.items.length > 1) return pub.items;
+      const anotados = pub.reg?.mlItems || [];
+      if (anotados.length > 1) return anotados.map(i => ({ id: i.id, talle: i.talle, color: i.color }));
       const talles = pub.seg?.talles || [];
       return talles.length > 1 ? talles.map(t => ({ id: t.id, talle: t.talle, color: t.color })) : [];
     }

@@ -7255,4 +7255,14 @@ await testA('talle por talle: cerrado a la fuerza mientras envía, en otra publi
   assert.deepEqual([m.$('portalle-filas').hijos.length, m.$('portalle-aviso').hidden, m.d.sinGuardar()], [0, true, false]);
 });
 
+
+await testA('panel: sin ficha ni seguimiento, un cambio y las fotos alcanzan a todos los talles que anota el historial', async () => {
+  const m = montarPanel({ fichaCaida: true });
+  await abrirCon(m, { ...regA, mlItems: talles3.map(t => ({ ...t })) });   // como viene de la lista: sin seguimiento todavía
+  assert.deepEqual(m.panel.idsDelPanel(), ['MLA1', 'MLA2', 'MLA3']);
+  assert.deepEqual(m.panel.itemsDelPanel().map(i => i.talle), ['40', '41', '42']);   // lo que usa «Cambiar fotos»
+  await abrirCon(m, regB);   // de una sola publicación sigue siendo una
+  assert.deepEqual([m.panel.idsDelPanel(), m.panel.itemsDelPanel()], [['MLB1'], []]);
+});
+
 console.log(`\n${n} tests en verde`);

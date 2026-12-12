@@ -11,6 +11,9 @@
   const NOMBRE = { precio: 'precio', stock: 'stock' };
   const CERRADAS = ['vendida', 'finalizada'];
   const digitos = t => String(t ?? '').replace(/\D/g, '');
+  /* Precio y stock son enteros. Una coma o un menos no se pueden descartar sin cambiar el número («1,5» pasaría a 15). */
+  const sinCeros = t => String(t ?? '').trim().replace(/,0+$/, '');   // «1.500,00» es 1500
+  const conSigno = t => /[,\-−]/.test(sinCeros(t));
 
   /**
    * Lo que cambió: [{ id, rotulo, campo, antes, despues }]. Un campo vacío o igual al de hoy no es un cambio.
@@ -20,7 +23,10 @@
     const cambios = [];
     for (const f of filas) {
       for (const campo of CAMPOS) {
-        const escrito = digitos(f.escrito[campo]);
+        if (conSigno(f.escrito[campo])) {
+          return { cambios: [], error: `${f.rotulo}: el ${NOMBRE[campo]} va en números enteros, sin decimales ni signo menos.` };
+        }
+        const escrito = digitos(sinCeros(f.escrito[campo]));
         if (!escrito) continue;
         const valor = Number(escrito);
         if (valor === f[campo]) continue;
@@ -97,8 +103,12 @@
         input.value = f.escrito[campo];
         input.setAttribute('aria-label', `${campo === 'precio' ? 'Precio' : 'Stock'} de ${f.rotulo}`);
         input.oninput = () => {
-          const limpio = digitos(input.value).slice(0, campo === 'stock' ? 6 : 10);
-          input.value = campo === 'precio' && limpio ? miles(limpio) : limpio;
+          // Con una coma o un menos queda como se escribió (se rechaza al revisar); si no, solo los dígitos.
+          if (/[,\-−]/.test(input.value)) input.value = input.value.slice(0, 16);
+          else {
+            const limpio = digitos(input.value).slice(0, campo === 'stock' ? 6 : 10);
+            input.value = campo === 'precio' && limpio ? miles(limpio) : limpio;
+          }
           f.escrito[campo] = input.value;
           aConfirmar = null;   // cambió algo: hay que volver a ver el resumen
           aviso = null;

@@ -7185,4 +7185,30 @@ await testA('fotos: si las de lo elegido no se pueden leer, no se ofrecen las de
   assert.deepEqual(m.puts(), [['MLA1', ['sub-1']], ['MLA2', ['sub-1']]]);
 });
 
+
+test('talle por talle: una coma o un signo menos no se leen como otro número', () => {
+  const fila = (p = '', s = '') => ({ id: 'a', rotulo: 'Talle 40', precio: 1000, stock: 2, escrito: { precio: p, stock: s } });
+  for (const [p, s] of [['1,5', ''], ['1500,50', ''], ['-500', ''], ['', '1,5'], ['', '-3'], ['', ',']]) {
+    const r = PorTalle.cambiosDeFilas([fila(p, s)]);
+    assert.deepEqual([r.cambios, /sin decimales ni signo menos/.test(r.error)], [[], true], `${p}|${s}`);
+  }
+  // Los puntos de miles y los ceros después de la coma sí se entienden.
+  assert.deepEqual(PorTalle.cambiosDeFilas([fila('1.500,00', '1.500')]).cambios.map(c => c.despues), [1500, 1500]);
+});
+
+await testA('talle por talle: lo tipeado con coma o menos queda a la vista y no se envía', async () => {
+  const m = montarTalles();
+  await m.d.cargar();
+  // Tecla por tecla, como se escribe de verdad: cada una pasa por el campo.
+  const tipear = (i, campo, texto) => { m.escribir(i, campo, ''); for (const c of texto) m.escribir(i, campo, m.entrada(i, campo).value + c); };
+  tipear(0, 'stock', '1,5');
+  tipear(1, 'precio', '1500,50');
+  tipear(2, 'stock', '-3');
+  assert.deepEqual([m.entrada(0, 'stock').value, m.entrada(1, 'precio').value.replace(/\./g, ''), m.entrada(2, 'stock').value], ['1,5', '1500,50', '-3']);
+  m.d.revisar();
+  await m.d.enviar();
+  assert.deepEqual([m.puts(), m.$('portalle-confirmar').hidden], [[], true]);
+  assert.match(m.aviso(), /sin decimales ni signo menos/);
+});
+
 console.log(`\n${n} tests en verde`);

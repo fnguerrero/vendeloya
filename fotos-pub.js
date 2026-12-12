@@ -69,7 +69,7 @@
     const clave = () => $('fotospub-alcance').value || 'todos';
     const destinos = () => (alcances.find(a => a.clave === clave()) || alcances[0])?.ids || [];
     const idsDeHoy = id => (porItem[id] || []).map(f => f.id);
-    const hayCambios = () => base.length > 0 && !iguales(lista.map(idDe), base);
+    const hayCambios = () => !iguales(lista.map(idDe), base);
     const sinGuardar = () => $('fotospub').open && (enviando || hayCambios());
     /** ¿A alguna de las elegidas le cambiaría algo? */
     const hayQueEnviar = () => lista.length > 0 && destinos().some(id => !iguales(lista.map(idDe), idsDeHoy(id)));
@@ -77,9 +77,10 @@
 
     function tocada() { aConfirmar = null; descartar = false; aviso = null; }
 
-    /** La lista vuelve a ser la de la primera de las elegidas que se pudo leer. */
+    /** La lista vuelve a ser la de la primera de las elegidas que se pudo leer. Si ninguna se pudo, queda vacía:
+     *  poner las de otra (por ejemplo de otro color) sería ofrecer cambiarlas por fotos que no son suyas. */
     function cargarLista() {
-      const ref = destinos().find(id => porItem[id]?.length) || items.map(i => i.id).find(id => porItem[id]?.length);
+      const ref = destinos().find(id => porItem[id]?.length);
       lista = (porItem[ref] || []).map(f => ({ id: f.id, idML: f.id, dataUrl: f.url }));
       base = lista.map(f => f.id);
     }
@@ -173,8 +174,8 @@
         cargando = false;
         cargarLista();
         max = res.max || Math.max(MINIMO_MAX, lista.length);
-        if (!lista.length) aviso = { tipo: 'error', texto: 'MercadoLibre no devolvió ninguna foto. Cerrá y probá de nuevo.' };
-        else if (res.fallaron?.length) aviso = { tipo: 'error', texto: `No pude leer las fotos de: ${res.fallaron.map(f => rotuloPorId(f.id)).join(', ')}.` };
+        if (res.fallaron?.length) aviso = { tipo: 'error', texto: `No pude leer las fotos de: ${res.fallaron.map(f => rotuloPorId(f.id)).join(', ')}.` };
+        else if (!lista.length) aviso = { tipo: 'error', texto: 'MercadoLibre no devolvió ninguna foto. Cerrá y probá de nuevo.' };
       } catch (e) {
         if (mia !== vuelta) return;
         cargando = false;
@@ -188,7 +189,10 @@
       if (enviando || cargando) return;
       const editadas = hayCambios();
       tocada();
-      if (!editadas) cargarLista();
+      if (!editadas) {
+        cargarLista();
+        if (!lista.length) aviso = { tipo: 'error', texto: 'No pude leer las fotos de lo que elegiste. Cerrá y probá de nuevo.' };
+      }
       else aviso = { tipo: '', texto: 'Dejé las fotos como las venías armando: van a ir a lo que elegiste ahora.' };
       pintar();
     }

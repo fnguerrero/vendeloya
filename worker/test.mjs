@@ -6703,13 +6703,13 @@ function montarFotos({ items = talles3, porItem, max = 10, falla = {}, alcance =
   const $ = id => { if (!els.has(id)) els.set(id, Object.assign(crear('x'), { value: '', open: false, showModal() { this.open = true; }, close() { this.open = false; } })); return els.get(id); };
   const llamadas = [], toasts = [], editores = [], miniaturas = [];
   const pub = { reg: { id: 'A' }, ficha: { publicacion: { talles: [{ talle: '40', fotos: [0] }] } }, ocupado: false };
-  let subidas = 0;
+  let subidas = 0, leidas = null;
   const api = async (ruta, cuerpo, metodo) => {
     llamadas.push({ ruta, cuerpo, metodo });
     await retener[ruta];
     const motivo = falla[ruta];
     if (motivo) throw new Error(motivo);
-    if (ruta.startsWith('/api/fotos?')) return { items: porItem || Object.fromEntries(items.map(i => [i.id, fotosDe('p1', 'p2')])), max, fallaron: [] };
+    if (ruta.startsWith('/api/fotos?')) return leidas || { items: porItem || Object.fromEntries(items.map(i => [i.id, fotosDe('p1', 'p2')])), max, fallaron: [] };
     if (ruta === '/api/fotos/subir') return { id: `sub-${++subidas}` };
     return { ok: true };
   };
@@ -6723,7 +6723,7 @@ function montarFotos({ items = talles3, porItem, max = 10, falla = {}, alcance =
   const escrituras = () => llamadas.filter(l => l.cuerpo !== undefined || l.metodo);
   const puts = () => llamadas.filter(l => l.ruta.startsWith('/api/publicaciones/')).map(l => [l.ruta.split('/').pop(), l.cuerpo.fotos]);
   const aviso = () => $('fotospub-aviso').hijos[0]?.textContent || '';
-  return { d, $, llamadas, toasts, editores, miniaturas, pub, urls, escrituras, puts, aviso, lista: () => urls('fotospub-lista'), alcance: () => $('fotospub-alcance').value };
+  return { porItem: (items, fallaron = []) => { leidas = { items, max, fallaron }; }, d, $, llamadas, toasts, editores, miniaturas, pub, urls, escrituras, puts, aviso, lista: () => urls('fotospub-lista'), alcance: () => $('fotospub-alcance').value };
 }
 
 test('fotos: a cuáles se pueden aplicar, y de entrada nunca a todos los colores', () => {
@@ -7157,6 +7157,32 @@ test('panel (costos): está cableado y el botón no llama a MercadoLibre', () =>
   for (const id of ['pub-costo', 'pub-costo-envio', 'pub-costo-envio-caja', 'pub-costo-retiro', 'pub-costos-guardar']) assert.equal(html.split(`id="${id}"`).length, 2, id);
   assert.match(fuenteApp, /\$\('pub-costos-guardar'\)\.addEventListener\('click', panel\.guardarCostos\);/);
   assert.match(fuenteApp, /parsearMonto, montoTexto,/);
+});
+
+/* ---------- repaso: fotos de lo publicado ---------- */
+
+await testA('fotos: si las de lo elegido no se pueden leer, no se ofrecen las de otro color', async () => {
+  const m = montarFotos({ items: dosColores });
+  // Vinieron las del azul; las dos del rojo (lo elegido de entrada) fallaron.
+  m.porItem({ MLA3: fotosDe('azul1') }, [{ id: 'MLA1' }, { id: 'MLA2' }]);
+  await m.d.abrir();
+  assert.deepEqual([m.alcance(), m.lista(), m.$('fotospub-revisar').disabled], ['color:Rojo', [], true]);
+  assert.match(m.aviso(), /No pude leer las fotos de: 40 · Rojo, 41 · Rojo/);
+  m.d.revisar();
+  await m.d.enviar();
+  assert.deepEqual(m.escrituras(), []);
+  m.$('fotospub-alcance').value = 'color:Azul';
+  m.d.alCambiarAlcance();
+  assert.deepEqual(m.lista(), ['azul1']);
+  m.$('fotospub-alcance').value = 'color:Rojo';
+  m.d.alCambiarAlcance();
+  assert.deepEqual([m.lista(), /No pude leer las fotos de lo que elegiste/.test(m.aviso())], [[], true]);
+  // Con fotos nuevas sí se puede: van solo a las rojas, y antes de enviarlas cuentan como cambios sin guardar.
+  await m.d.agregar(['nueva.jpg']);
+  assert.equal(m.d.sinGuardar(), true);
+  m.d.revisar();
+  await m.d.enviar();
+  assert.deepEqual(m.puts(), [['MLA1', ['sub-1']], ['MLA2', ['sub-1']]]);
 });
 
 console.log(`\n${n} tests en verde`);

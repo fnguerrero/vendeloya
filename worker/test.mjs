@@ -7232,4 +7232,27 @@ await testA('fotos: cerrado a la fuerza mientras envía, desde otra publicación
   await yendo;
 });
 
+
+await testA('talle por talle: cerrado a la fuerza mientras envía, en otra publicación no queda la tabla de la primera', async () => {
+  let soltar;
+  const m = montarTalles({ retener: { MLA1: new Promise(r => { soltar = r; }) } });
+  await m.d.cargar();
+  m.$('portalle').open = true;
+  m.escribir(0, 'precio', '1500');
+  m.escribir(1, 'precio', '2500');
+  m.d.revisar();
+  const yendo = m.d.enviar();
+  await tick();
+  m.pub.reg = { id: 'B' };   // Esc o «atrás» dos veces y se abrió otra publicación
+  m.d.reiniciar();
+  assert.deepEqual([m.$('portalle-filas').hijos.length, m.$('portalle').open, m.$('portalle-aviso').hidden], [0, false, true]);
+  soltar();
+  await yendo;
+  // Lo confirmado se manda igual, entero, y queda anotado en la publicación que era.
+  assert.deepEqual(m.puts(), [['MLA1', 'precio', 1500], ['MLA2', 'precio', 2500]]);
+  assert.deepEqual([m.cambiados[0][0], m.cambiados[0][1].length, m.pub.ocupado], ['A', 2, false]);
+  assert.match(m.toasts.at(-1), /Los 2 cambios quedaron hechos/);
+  assert.deepEqual([m.$('portalle-filas').hijos.length, m.$('portalle-aviso').hidden, m.d.sinGuardar()], [0, true, false]);
+});
+
 console.log(`\n${n} tests en verde`);

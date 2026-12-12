@@ -154,7 +154,8 @@
 
     /** Se abrió el panel (de esta u otra publicación): la tabla arranca cerrada y sin nada escrito. */
     function reiniciar() {
-      if (enviando) return;
+      // Mientras envía, la tabla solo se conserva si es la misma publicación (en otra mostraría precios que no son suyos).
+      if (enviando && pub.reg?.id === reg?.id) return;
       vuelta++;
       reg = null;
       filas = [];
@@ -238,9 +239,9 @@
       botones.forEach(b => { b.disabled = true; });
       const fallos = [];
       const cambiados = [];
+      const enviadas = filas;   // si mientras tanto se abre otra publicación, la tabla se vacía
       for (const [n, c] of cambios.entries()) {
-        aviso = { tipo: '', texto: `Enviando ${n + 1} de ${cambios.length}…` };
-        pintar();
+        if (reg === r) { aviso = { tipo: '', texto: `Enviando ${n + 1} de ${cambios.length}…` }; pintar(); }
         try {
           const res = await api(`/api/publicaciones/${c.id}`, { accion: c.campo, [c.campo]: c.despues });
           // MercadoLibre puede contestar bien y no tomar el precio (por ejemplo, con precios automáticos).
@@ -248,7 +249,7 @@
             throw new Error(`MercadoLibre no lo tomó: quedó en ${pesos(res.precio)}.`);
           }
           const valor = (c.campo === 'precio' ? res.precio : res.cantidad) ?? c.despues;
-          const f = filas.find(x => x.id === c.id);
+          const f = enviadas.find(x => x.id === c.id);
           f.escrito[c.campo] = f.puesto[c.campo];   // lo enviado ya no está pendiente
           poner(f, c.campo, valor);
           f.entradas[c.campo].value = f.puesto[c.campo];
@@ -261,7 +262,7 @@
       const hechos = cambios.length - fallos.length;
       const texto = !fallos.length ? (hechos === 1 ? 'Cambio hecho.' : `Los ${hechos} cambios quedaron hechos.`)
         : `${hechos ? `Se hicieron ${hechos} de ${cambios.length}. ` : 'No se hizo ningún cambio. '}Falló: ${fallos.join('; ')}.`;
-      aviso = { tipo: fallos.length ? 'error' : 'ok', texto };
+      aviso = reg === r ? { tipo: fallos.length ? 'error' : 'ok', texto } : null;
       enviando = false;
       pub.ocupado = false;
       botones.forEach(b => { b.disabled = false; });

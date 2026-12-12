@@ -238,6 +238,7 @@
       pintar();
       botones.forEach(b => { b.disabled = true; });
       const fallos = [];
+      let sinRespuesta = false;   // con un corte no se sabe si el cambio llegó
       const cambiados = [];
       const enviadas = filas;   // si mientras tanto se abre otra publicación, la tabla se vacía
       for (const [n, c] of cambios.entries()) {
@@ -256,12 +257,14 @@
           if (res.estado) f.estado = res.estado;
           cambiados.push({ id: c.id, campo: c.campo, valor, estado: res.estado || null });
         } catch (e) {
+          if (e.incierto) sinRespuesta = true;
           fallos.push(`${c.rotulo}, ${NOMBRE[c.campo]} (${String(e.message).replace(/\.$/, '')})`);
         }
       }
       const hechos = cambios.length - fallos.length;
       const texto = !fallos.length ? (hechos === 1 ? 'Cambio hecho.' : `Los ${hechos} cambios quedaron hechos.`)
-        : `${hechos ? `Se hicieron ${hechos} de ${cambios.length}. ` : 'No se hizo ningún cambio. '}Falló: ${fallos.join('; ')}.`;
+        : sinRespuesta ? `${hechos ? `Se hicieron ${hechos} de ${cambios.length}. ` : ''}No se pudo confirmar: ${fallos.join('; ')}. Puede que se haya hecho igual: miralo en MercadoLibre.`
+          : `${hechos ? `Se hicieron ${hechos} de ${cambios.length}. ` : 'No se hizo ningún cambio. '}Falló: ${fallos.join('; ')}.`;
       aviso = reg === r ? { tipo: fallos.length ? 'error' : 'ok', texto } : null;
       enviando = false;
       pub.ocupado = false;

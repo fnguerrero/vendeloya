@@ -6708,7 +6708,7 @@ function montarFotos({ items = talles3, porItem, max = 10, falla = {}, alcance =
     llamadas.push({ ruta, cuerpo, metodo });
     await retener[ruta];
     const motivo = falla[ruta];
-    if (motivo) throw new Error(motivo);
+    if (motivo) throw motivo instanceof Error ? motivo : new Error(motivo);
     if (ruta.startsWith('/api/fotos?')) return leidas || { items: porItem || Object.fromEntries(items.map(i => [i.id, fotosDe('p1', 'p2')])), max, fallaron: [] };
     if (ruta === '/api/fotos/subir') return { id: `sub-${++subidas}` };
     return { ok: true };
@@ -7285,6 +7285,31 @@ test('para revisar: si faltan las visitas de algún talle, la suma no se muestra
   });
   assert.deepEqual(idsDe(r), { ...nada, sinVentas: ['a: Al menos 45 visitas y ninguna venta'] });
   assert.match(ParaRevisar.mensajesDeRevision(r).notas, /1 activa no tiene dato de visitas/);
+});
+
+
+await testA('sin respuesta (se cortó): los avisos no afirman que quedó como estaba', async () => {
+  const corte = () => Object.assign(new Error('Failed to fetch'), { incierto: true });
+  const talles = montarTalles({ responde: id => (id === 'MLA2' ? corte() : null) });
+  await talles.d.cargar();
+  talles.escribir(0, 'precio', '5000');
+  talles.escribir(1, 'precio', '5000');
+  talles.d.revisar();
+  await talles.d.enviar();
+  assert.match(talles.aviso(), /Se hicieron 1 de 2\. No se pudo confirmar: Talle 41, precio \(Failed to fetch\)\. Puede que se haya hecho igual/);
+  assert.doesNotMatch(talles.aviso(), /No se hizo|Falló/);
+  assert.equal(talles.entrada(1, 'precio').value, '5000', 'sigue a mano para reintentar');
+
+  // «Cambiar fotos», precio, stock y estado usan el mismo texto.
+  const fotos = montarFotos({ falla: { '/api/publicaciones/MLA2': corte() } });
+  await fotos.d.abrir();
+  fotos.d.mover(0, 1);
+  fotos.d.revisar();
+  await fotos.d.enviar();
+  assert.match(fotos.aviso(), /Fotos cambiadas en 2 de 3 talles\. No se pudo confirmar en: 41 \(Failed to fetch\)/);
+  assert.doesNotMatch(fotos.aviso(), /quedaron como estaban/);
+  const uno = await front.aplicarEnCadaItem(['MLA1'], {}, async () => { throw corte(); });
+  assert.equal(front.textoResultado('precio', 1, uno.fallos), 'No se pudo confirmar: Failed to fetch. Puede que se haya hecho igual: miralo en MercadoLibre.');
 });
 
 console.log(`\n${n} tests en verde`);

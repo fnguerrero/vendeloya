@@ -1428,7 +1428,7 @@ async function aplicarEnCadaItem(ids, rotulos, llamar) {
   const fallos = [];
   for (const id of ids) {
     try { hechos.push({ id, res: await llamar(id) }); }
-    catch (e) { fallos.push({ id, rotulo: (rotulos || {})[id] || id, error: e?.message || 'Error desconocido' }); }
+    catch (e) { fallos.push({ id, rotulo: (rotulos || {})[id] || id, error: e?.message || 'Error desconocido', ...(e?.incierto ? { incierto: true } : {}) }); }
   }
   return { hechos, fallos };
 }
@@ -1438,6 +1438,12 @@ const TEXTO_ACCION = { precio: 'Precio cambiado', stock: 'Stock cambiado', fotos
 function textoResultado(accion, total, fallos) {
   const base = TEXTO_ACCION[accion] || 'Listo';
   if (!fallos.length) return total > 1 ? `${base} en los ${total} talles.` : accion === 'vendida' ? `${base}: la publicación quedó cerrada.` : `${base}.`;
+  // Sin respuesta no se sabe si llegó: no se puede decir que quedó como estaba.
+  if (fallos.some(f => f.incierto)) {
+    const cuales = total === 1 ? `: ${fallos[0].error}` : ` en: ${fallos.map(f => `${f.rotulo} (${f.error})`).join('; ')}`;
+    const antes = total > fallos.length ? `${base} en ${total - fallos.length} de ${total} talles. ` : '';
+    return `${antes}No se pudo confirmar${cuales.replace(/\.$/, '')}. Puede que se haya hecho igual: miralo en MercadoLibre.`;
+  }
   if (total === 1) return fallos[0].error;
   const quienes = fallos.map(f => `${f.rotulo} (${f.error})`).join('; ');
   return fallos.length >= total ? `No se pudo en ningún talle: ${quienes}.` : `${base} en ${total - fallos.length} de ${total} talles. No se pudo en: ${quienes}. Esos quedaron como estaban.`;

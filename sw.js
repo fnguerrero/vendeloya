@@ -1,7 +1,7 @@
 /* Service worker mínimo: hace instalable la app y la abre sin señal.
    Red primero: lo cacheado es solo el respaldo. Al tocar el shell, subir VERSION. */
 const VERSION = 'vendeloya-65';
-const SHELL = ['./', 'index.html', 'styles.css?v=46', 'config.js?v=1', 'respaldo.js?v=2', 'panel.js?v=10', 'por-talle.js?v=2', 'fotos-pub.js?v=2', 'importar.js?v=2', 'ventas.js?v=4', 'avisos.js?v=5', 'respuestas.js?v=2', 'cuadrar.js?v=1', 'para-revisar.js?v=2', 'app.js?v=56', 'editor.js?v=7', 'manifest.webmanifest', 'icon.svg'];
+const SHELL = ['./', 'index.html', 'styles.css?v=46', 'config.js?v=1', 'respaldo.js?v=2', 'panel.js?v=10', 'por-talle.js?v=2', 'fotos-pub.js?v=2', 'importar.js?v=2', 'ventas.js?v=4', 'avisos.js?v=5', 'respuestas.js?v=2', 'cuadrar.js?v=1', 'para-revisar.js?v=2', 'app.js?v=57', 'editor.js?v=7', 'manifest.webmanifest', 'icon.svg'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));

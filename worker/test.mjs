@@ -7265,4 +7265,15 @@ await testA('panel: sin ficha ni seguimiento, un cambio y las fotos alcanzan a t
   assert.deepEqual([m.panel.idsDelPanel(), m.panel.itemsDelPanel()], [['MLB1'], []]);
 });
 
+
+test('para revisar: si de una publicación faltó el seguimiento de un talle, lo dice y no afirma que no tiene ventas', () => {
+  const mlItems = [{ id: 'MLA1', talle: '40' }, { id: 'MLA2', talle: '41' }];
+  const r = ParaRevisar.armarRevision([regP('a', { mlItems })], { a: segP({ visitas: 90, talles: [{ talle: '40', estado: 'activa', disponibles: 1, visitas: 90 }] }) });
+  assert.deepEqual(idsDe(r), nada);
+  assert.deepEqual(ParaRevisar.mensajesDeRevision(r), {
+    estado: 'En lo que se pudo revisar no hay nada pendiente.',
+    notas: '1 publicación tiene talles sin seguimiento: puede faltar algo.'
+  });
+});
+
 console.log(`\n${n} tests en verde`);

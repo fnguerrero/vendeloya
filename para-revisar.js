@@ -29,13 +29,16 @@
    */
   function armarRevision(registros, seguimiento) {
     const publicadas = registros.filter(r => r.estado === 'publicada');
-    const res = { publicadas: publicadas.length, sinSeguimiento: 0, sinPreguntas: 0, sinVisitas: 0, grupos: Object.fromEntries(GRUPOS.map(g => [g.id, []])) };
+    const res = { publicadas: publicadas.length, sinSeguimiento: 0, sinPreguntas: 0, sinVisitas: 0, incompletas: 0, grupos: Object.fromEntries(GRUPOS.map(g => [g.id, []])) };
     for (const r of publicadas) {
       const s = seguimiento[r.id];
       if (!s) { res.sinSeguimiento++; continue; }
       const poner = (grupo, detalle, orden = 0) => res.grupos[grupo].push({ registro: r, detalle, orden });
       const cerrada = s.estado === 'vendida' || s.estado === 'finalizada';
       const talles = s.talles || [];
+      // MercadoLibre puede no contestar por algún talle: de ese no se sabe el estado, el stock ni las ventas.
+      const incompleta = (r.mlItems?.length || 0) > 1 && talles.length < r.mlItems.length;
+      if (incompleta) res.incompletas++;
 
       if (s.preguntas > 0) poner('preguntas', plural(s.preguntas, 'pregunta sin responder', 'preguntas sin responder'), s.preguntas);
       else if (s.preguntas === null) res.sinPreguntas++;
@@ -49,7 +52,7 @@
       if (vacios.length) poner('sinStock', `Sin stock: ${cualesTalles(vacios, talles.length)}`);
       else if (!talles.length && s.disponibles === 0) poner('sinStock', 'Sin unidades disponibles');
 
-      if (s.estado === 'activa' && !s.vendidas) {
+      if (s.estado === 'activa' && !s.vendidas && !incompleta) {
         if (s.visitas == null) res.sinVisitas++;
         else if (s.visitas >= VISITAS_SIN_VENTA) poner('sinVentas', `${s.visitas} visitas y ninguna venta`, s.visitas);
       }
@@ -67,6 +70,7 @@
     }
     const notas = [
       r.sinSeguimiento ? `${plural(r.sinSeguimiento, 'publicación quedó', 'publicaciones quedaron')} sin seguimiento: no se pudo revisar.` : '',
+      r.incompletas ? `${plural(r.incompletas, 'publicación tiene', 'publicaciones tienen')} talles sin seguimiento: puede faltar algo.` : '',
       r.sinPreguntas ? 'No se pudieron consultar las preguntas.' : '',
       r.sinVisitas ? `${plural(r.sinVisitas, 'activa no tiene', 'activas no tienen')} dato de visitas.` : ''
     ].filter(Boolean).join(' ');

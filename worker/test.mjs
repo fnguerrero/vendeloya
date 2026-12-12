@@ -1886,6 +1886,7 @@ test('textoResultado: nunca dice "listo" si quedaron talles sin cambiar, y dice 
 /* ---------- panel de la publicación: el código REAL de panel.js con un DOM de mentira ---------- */
 
 const { crearPanelPublicacion } = createRequire(import.meta.url)('../panel.js');
+const CartelVY = createRequire(import.meta.url)('../cartel.js');
 const tick = () => new Promise(r => setTimeout(r, 0));
 
 /**
@@ -1903,16 +1904,17 @@ function montarPanel({ fichas = {}, fichaCaida = false, fallan = [], seguimiento
   }
   const botones = [{ disabled: false }, { disabled: false }, { disabled: false }];
   const pagina = { append(x) { x.parentNode = pagina; } };
-  const alCerrar = [];     // quienes escuchan el "close" del diálogo
+  const observadores = [];  // a quién se le avisa cuando el diálogo se abre o se cierra (como un MutationObserver)
+  class Observador { constructor(cb) { this.cb = cb; } observe() { observadores.push(this.cb); } }
+  const cambioOpen = e => observadores.forEach(cb => cb([{ target: e }]));
   const donde = [];        // dónde estaba el cartel cuando salió cada aviso
   const $ = id => {
     if (!elementos.has(id)) {
       const e = id === 'pub-alcance' ? new Select() : { value: '', textContent: '', hidden: false, disabled: false, href: '', focus() {}, replaceChildren() {} };
-      if (id === 'pub') Object.assign(e, { open: false, showModal() { this.open = true; }, querySelectorAll: () => botones,
-        append(x) { x.parentNode = e; }, addEventListener(evento, fn) { assert.equal(evento, 'close'); alCerrar.push(fn); },
-        close() { this.open = false; },                          // como en el navegador, el evento "close" llega después…
-        avisarCierre() { alCerrar.forEach(fn => fn()); },
-        cerrar() { this.close(); this.avisarCierre(); } });      // …y esto es cerrar y que llegue
+      if (id === 'pub') Object.assign(e, { open: false, querySelectorAll: () => botones, append(x) { x.parentNode = e; },
+        showModal() { if (!this.open) { this.open = true; cambioOpen(this); } },
+        close() { if (this.open) { this.open = false; cambioOpen(this); } },
+        cerrar() { this.close(); } });
       if (id === 'toast') e.parentNode = pagina;
       if (id === 'pub-vendida') e.textContent = 'Marcar vendida';
       elementos.set(id, e);
@@ -1953,6 +1955,7 @@ function montarPanel({ fichas = {}, fichaCaida = false, fallan = [], seguimiento
     }
     throw new Error(`ruta no simulada ${ruta}`);
   };
+  CartelVY.crearCartel({ cartel: $('toast'), dialogos: [$('pub')], Observador });
   const panel = crearPanelPublicacion({
     pub, $, api, toast: t => { toasts.push(t); donde.push($('toast').parentNode); }, miles: n => (Number(n) > 0 ? String(n) : ''),
     ESTADOS: { activa: 'Activa', pausada: 'Pausada', publicada: 'Publicada', vendida: 'Vendida', finalizada: 'Finalizada', en_revision: 'En revisión' },
@@ -1970,7 +1973,7 @@ function montarPanel({ fichas = {}, fichaCaida = false, fallan = [], seguimiento
   const puts = () => llamadas.filter(l => /^\/api\/publicaciones\//.test(l.ruta ?? ''));
   const borradores = () => llamadas.filter(l => l.metodo === 'PUT' && /^\/api\/registros\//.test(l.ruta ?? ''));
   return { panel, pub, $, llamadas, toasts, historialVista, reloj, botones, retener, puts, ids: () => puts().map(l => l.ruta.split('/').pop()),
-    borradores, pagina, alCerrar, donde, servidor, dibujadas, preguntasEnVuelo, retenerPreguntas: () => { retienePreguntas = true; } };
+    borradores, pagina, donde, servidor, dibujadas, preguntasEnVuelo, retenerPreguntas: () => { retienePreguntas = true; } };
 }
 /** Un registro con varios talles: lo que trae el historial (r), su seguimiento (seg) y su ficha completa. */
 const talles3 = [{ id: 'MLA1', talle: '40' }, { id: 'MLA2', talle: '41' }, { id: 'MLA3', talle: '42' }];
@@ -4612,7 +4615,6 @@ await testA('avisos (al tocar uno): con el panel abierto el cartel se ve (va ade
   await m.tocarB();
   assert.strictEqual(m.cartel.parentNode, m.dialogo);
   await m.tocarB();   // un segundo aviso no lo deja perdido adentro
-  assert.equal(m.alCerrar.length, 1);
   m.dialogo.cerrar();
   assert.strictEqual(m.cartel.parentNode, m.pagina);
 });
@@ -4889,12 +4891,10 @@ await testA('panel: el cartel vive adentro mientras el panel está abierto (todo
   await abrirCon(m, regB);
   assert.strictEqual(m.cartel.parentNode, m.dialogo);
   m.dialogo.close();
-  await m.panel.abrir(regA);                                // se reabre antes de que llegue el "close"
-  m.dialogo.avisarCierre();
-  assert.strictEqual(m.cartel.parentNode, m.dialogo, 'un "close" atrasado no lo saca del panel abierto');
+  await m.panel.abrir(regA);                                // se reabre en el acto
+  assert.strictEqual(m.cartel.parentNode, m.dialogo, 'queda adentro del panel abierto');
   m.dialogo.cerrar();
   assert.strictEqual(m.cartel.parentNode, m.pagina, 'ni lo deja atrapado después');
-  assert.equal(m.alCerrar.length, 1, 'se escucha el cierre una sola vez');
 });
 
 await testA('panel: un cambio en marcha bloquea los botones del panel pero no el «Deshacer» del cartel', async () => {
@@ -5121,7 +5121,7 @@ test('las preguntas del panel se traen desde panel.js (el código que se prueba)
   assert.match(fuenteApp, /cargarPreguntasDe: panel\.cargarPreguntasDe/, 'tocar un aviso recarga con la del panel');
 });
 
-test('el panel de la publicación se abre solo desde panel.js, que es quien mete el cartel', () => {
+test('el panel de la publicación se abre solo desde panel.js, y al cartel lo mueve solo cartel.js', () => {
   for (const f of ['app.js', 'avisos.js', 'ventas.js', 'importar.js', 'editor.js']) {
     assert.doesNotMatch(readFileSync(new URL(`../${f}`, import.meta.url), 'utf8'), /\$\('pub'\)\.(showModal|show)\(|append\(cartel\)/, f);
   }
@@ -7310,6 +7310,44 @@ await testA('sin respuesta (se cortó): los avisos no afirman que quedó como es
   assert.doesNotMatch(fotos.aviso(), /quedaron como estaban/);
   const uno = await front.aplicarEnCadaItem(['MLA1'], {}, async () => { throw corte(); });
   assert.equal(front.textoResultado('precio', 1, uno.fallos), 'No se pudo confirmar: Failed to fetch. Puede que se haya hecho igual: miralo en MercadoLibre.');
+});
+
+
+/* ---------- repaso: el cartel de avisos y los diálogos modales ---------- */
+
+test('cartel: va adentro del diálogo de más arriba, cualquiera sea, y vuelve cuando no queda ninguno', () => {
+  const pagina = { append(x) { x.parentNode = pagina; } };
+  const cartel = { parentNode: pagina };
+  const dialogo = () => ({ open: false, append(x) { x.parentNode = this; } });
+  const [panel, fotos, editor] = [dialogo(), dialogo(), dialogo()];
+  const vigilados = [];
+  let avisar;
+  CartelVY.crearCartel({ cartel, dialogos: [panel, fotos, editor], Observador: class {
+    constructor(cb) { avisar = (...d) => cb(d.map(target => ({ target }))); }
+    observe(d, opciones) { vigilados.push([d, opciones.attributeFilter]); }
+  } });
+  assert.deepEqual(vigilados.map(v => v[1]), [['open'], ['open'], ['open']]);
+  const poner = (d, abierto) => { d.open = abierto; avisar(d); };
+  const donde = () => (cartel.parentNode === pagina ? 'página' : ['panel', 'fotos', 'editor'][[panel, fotos, editor].indexOf(cartel.parentNode)]);
+  const pasos = [];
+  for (const [d, abierto] of [[panel, true], [fotos, true], [editor, true], [editor, false], [panel, false], [fotos, false]]) { poner(d, abierto); pasos.push(donde()); }
+  assert.deepEqual(pasos, ['panel', 'fotos', 'editor', 'fotos', 'fotos', 'página']);
+  // El orden es el de apertura, no el de la página; cerrar y reabrir en el acto lo deja arriba.
+  poner(editor, true);
+  poner(panel, true);
+  assert.equal(donde(), 'panel');
+  avisar(editor, editor);   // close() y showModal() seguidos: llegan juntos y ya está abierto
+  assert.equal(donde(), 'editor');
+});
+
+test('cartel: app.js lo pone sobre todos los diálogos de la página y está en index.html y sw.js', () => {
+  const lee = f => readFileSync(new URL(f, import.meta.url), 'utf8');
+  assert.match(fuenteApp, /CartelVY\.crearCartel\(\{ cartel: \$\('toast'\), dialogos: \[\.\.\.document\.querySelectorAll\('dialog'\)\], Observador: MutationObserver \}\);/);
+  const html = lee('../index.html');
+  assert.ok(html.indexOf('src="cartel.js') > 0 && html.indexOf('src="cartel.js') < html.indexOf('src="app.js'));
+  assert.ok(html.lastIndexOf('<dialog ') < html.indexOf('src="app.js'), 'los diálogos ya existen cuando corre app.js');
+  assert.match(lee('../sw.js'), /'cartel\.js\?v=\d+'/);
+  assert.doesNotMatch(lee('../panel.js'), /\$\('toast'\)/, 'el panel ya no lo mueve por su cuenta');
 });
 
 console.log(`\n${n} tests en verde`);

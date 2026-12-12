@@ -112,6 +112,9 @@ async function api(ruta, cuerpo, metodo, { keepalive = false } = {}) {
   return datos;
 }
 
+/* El cartel se ve también con un diálogo abierto (todos son modales): va adentro del de más arriba (cartel.js). */
+CartelVY.crearCartel({ cartel: $('toast'), dialogos: [...document.querySelectorAll('dialog')], Observador: MutationObserver });
+
 let toastTimer;
 /** Aviso abajo con una acción opcional (Deshacer). Al vencer, corre `alVencer`. */
 function toast(texto, { accion, alAccion, alVencer, ms = 6000 } = {}) {

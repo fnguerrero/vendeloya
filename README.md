@@ -9,6 +9,7 @@ Es de uso personal: una sola cuenta de MercadoLibre, sin multiusuario.
 ```
 index.html, app.js, styles.css   PWA en vanilla JS, sin build (Worker de estáticos vendeloya-app)
 config.js                        URL del Worker (no es secreta)
+cartel.js                        el cartel de avisos, adentro del diálogo que esté arriba (si no, quedaría tapado)
 wrangler-app.toml, .assetsignore deploy de la app y lo que NO se publica
 sw.js, manifest.webmanifest      instalable desde Chrome Android
 importar.js                      diálogo «Importar de MercadoLibre»

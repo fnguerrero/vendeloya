@@ -86,19 +86,6 @@
     let guardandoDe = null; // la publicación cuya descripción está yendo a MercadoLibre
     let subida = null;      // la descripción guardada desde que se abrió: una ficha que llegue después trae la anterior
 
-    /* ---- el cartel de avisos ---- */
-    /* El panel es un diálogo modal y tapa lo que quede afuera: mientras está abierto, el cartel vive adentro. */
-    let casaDelCartel = null;   // dónde está cuando el panel está cerrado
-    function meterCartel() {
-      const panel = $('pub'), cartel = $('toast');
-      if (!casaDelCartel) {
-        casaDelCartel = cartel.parentNode;
-        // "close" llega un rato después de cerrar: si para entonces ya se reabrió, el cartel se queda adentro.
-        panel.addEventListener('close', () => { if (!panel.open) casaDelCartel.append(cartel); });
-      }
-      panel.append(cartel);
-    }
-
     /* ---- pintar ---- */
 
     function pintarTalles() {
@@ -160,7 +147,6 @@
       pintar();
       extras.alAbrir?.(r);
       $('pub').showModal();
-      meterCartel();
       cargarFicha(r.id);
       await cargarPreguntasDe(r.id);
     }

@@ -53,8 +53,10 @@
       else if (!talles.length && s.disponibles === 0) poner('sinStock', 'Sin unidades disponibles');
 
       if (s.estado === 'activa' && !s.vendidas && !incompleta) {
-        if (s.visitas == null) res.sinVisitas++;
-        else if (s.visitas >= VISITAS_SIN_VENTA) poner('sinVentas', `${s.visitas} visitas y ninguna venta`, s.visitas);
+        // De algunos talles puede no haber visitas: la suma es un piso, no el total.
+        const parcial = talles.some(t => t.visitas === null);
+        if (s.visitas >= VISITAS_SIN_VENTA) poner('sinVentas', `${parcial ? 'Al menos ' : ''}${s.visitas} visitas y ninguna venta`, s.visitas);
+        else if (s.visitas == null || parcial) res.sinVisitas++;
       }
     }
     for (const lista of Object.values(res.grupos)) lista.sort((a, b) => b.orden - a.orden);   // lo más urgente arriba

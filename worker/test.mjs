@@ -7276,4 +7276,15 @@ test('para revisar: si de una publicación faltó el seguimiento de un talle, lo
   });
 });
 
+
+test('para revisar: si faltan las visitas de algún talle, la suma no se muestra como total ni se da por poca', () => {
+  const talles = visitas => visitas.map((v, i) => ({ talle: String(40 + i), estado: 'activa', disponibles: 1, visitas: v }));
+  const r = ParaRevisar.armarRevision([regP('a'), regP('b')], {
+    a: segP({ visitas: 45, talles: talles([45, null]) }),   // como las suma el Worker: lo que no hay cuenta como nada
+    b: segP({ visitas: 10, talles: talles([10, null]) })
+  });
+  assert.deepEqual(idsDe(r), { ...nada, sinVentas: ['a: Al menos 45 visitas y ninguna venta'] });
+  assert.match(ParaRevisar.mensajesDeRevision(r).notas, /1 activa no tiene dato de visitas/);
+});
+
 console.log(`\n${n} tests en verde`);

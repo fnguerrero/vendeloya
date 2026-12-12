@@ -148,7 +148,12 @@
     async function abrir() {
       const r = pub.reg;
       if (!r) return;
-      if (enviando) { $('fotospub').showModal(); return; }
+      if (enviando) {
+        // Se cerró a la fuerza mientras enviaba: en la misma publicación se vuelve a mostrar; en otra, no son sus fotos.
+        if (r.id === reg.id) $('fotospub').showModal();
+        else toast('Todavía se están enviando las fotos de otra publicación. Esperá un momento y probá de nuevo.');
+        return;
+      }
       const propios = d.items();
       if (!propios.length) { toast('Esta publicación no tiene id de MercadoLibre guardado. Tocá Actualizar y probá de nuevo.'); return; }
       const mia = ++vuelta;

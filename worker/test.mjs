@@ -7211,4 +7211,25 @@ await testA('talle por talle: lo tipeado con coma o menos queda a la vista y no 
   assert.match(m.aviso(), /sin decimales ni signo menos/);
 });
 
+
+await testA('fotos: cerrado a la fuerza mientras envía, desde otra publicación no se muestran las de la primera', async () => {
+  let soltar;
+  const m = montarFotos({ retener: { '/api/publicaciones/MLA1': new Promise(r => { soltar = r; }) } });
+  await m.d.abrir();
+  m.d.mover(0, 1);
+  m.d.revisar();
+  const yendo = m.d.enviar();
+  await tick();
+  m.$('fotospub').open = false;   // Esc o «atrás» dos veces: el navegador lo cierra igual
+  m.pub.reg = { id: 'B' };
+  await m.d.abrir();
+  assert.equal(m.$('fotospub').open, false);
+  assert.match(m.toasts.at(-1), /Todavía se están enviando las fotos de otra publicación/);
+  m.pub.reg = { id: 'A' };        // en la misma sí: se vuelve a ver cómo va
+  await m.d.abrir();
+  assert.equal(m.$('fotospub').open, true);
+  soltar();
+  await yendo;
+});
+
 console.log(`\n${n} tests en verde`);
